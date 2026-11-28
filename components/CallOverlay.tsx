@@ -79,15 +79,20 @@ export function CallOverlay({
   useEffect(() => {
     if (remoteVideoRef.current && remoteStream) {
       remoteVideoRef.current.srcObject = remoteStream;
+      remoteVideoRef.current.muted = false;
+      remoteVideoRef.current.play().catch(() => undefined);
     }
     if (remoteAudioRef.current && remoteStream) {
       remoteAudioRef.current.srcObject = remoteStream;
+      remoteAudioRef.current.muted = false;
+      remoteAudioRef.current.play().catch(() => undefined);
     }
   }, [remoteStream, phase]);
 
   useEffect(() => {
     if (localVideoRef.current && localStream) {
       localVideoRef.current.srcObject = localStream;
+      localVideoRef.current.play().catch(() => undefined);
     }
   }, [localStream, phase]);
 
@@ -97,7 +102,7 @@ export function CallOverlay({
     const videoEl = remoteVideoRef.current;
     if (audioEl) audioEl.volume = isSpeakerOn ? 1 : 0.45;
     if (videoEl) videoEl.volume = isSpeakerOn ? 1 : 0.45;
-  }, [isSpeakerOn]);
+  }, [isSpeakerOn, phase]);
 
   // Show non-blocking Bengali error banner when permission error occurs before call starts
   if (phase === 'idle') {

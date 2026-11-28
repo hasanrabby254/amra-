@@ -51,7 +51,9 @@ export function useWebRTCCall({
   const callChannelRef = useRef<RealtimeChannel | null>(null);
   const candChannelRef = useRef<RealtimeChannel | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const syncPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const activeCallRef = useRef<CallSession | null>(null);
+  const phaseRef = useRef<CallPhase>('idle');
   const durationRef = useRef<number>(0);
   const pendingCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
   const addedCandidateIdsRef = useRef<Set<string>>(new Set());
@@ -61,11 +63,19 @@ export function useWebRTCCall({
     activeCallRef.current = activeCall;
   }, [activeCall]);
 
+  useEffect(() => {
+    phaseRef.current = phase;
+  }, [phase]);
+
   const cleanupResources = useCallback(() => {
     stopRingtone();
     if (timerRef.current) {
       clearInterval(timerRef.current);
       timerRef.current = null;
+    }
+    if (syncPollRef.current) {
+      clearInterval(syncPollRef.current);
+      syncPollRef.current = null;
     }
     if (callChannelRef.current) {
       void supabase.removeChannel(callChannelRef.current);
@@ -79,6 +89,7 @@ export function useWebRTCCall({
       pcRef.current.onicecandidate = null;
       pcRef.current.ontrack = null;
       pcRef.current.onconnectionstatechange = null;
+      pcRef.current.oniceconnectionstatechange = null;
       pcRef.current.close();
       pcRef.current = null;
     }
@@ -93,6 +104,8 @@ export function useWebRTCCall({
     pendingCandidatesRef.current = [];
     addedCandidateIdsRef.current.clear();
     durationRef.current = 0;
+    phaseRef.current = 'idle';
+    activeCallRef.current = null;
     setLocalStream(null);
     setRemoteStream(null);
     setActiveCall(null);
@@ -172,10 +185,32 @@ export function useWebRTCCall({
     setRemoteStream(remote);
 
     pc.ontrack = (event) => {
-      event.streams[0]?.getTracks().forEach((track) => {
-        remote.addTrack(track);
+      const incomingTracks =
+        event.streams && event.streams[0]
+          ? event.streams[0].getTracks()
+          : event.track
+          ? [event.track]
+          : [];
+
+      let added = false;
+      incomingTracks.forEach((track) => {
+        if (!remote.getTracks().some((t) => t.id === track.id)) {
+          remote.addTrack(track);
+          added = true;
+        }
       });
-      setRemoteStream(new MediaStream(remote.getTracks()));
+
+      if (added || incomingTracks.length > 0) {
+        setRemoteStream(new MediaStream(remote.getTracks()));
+      }
+    };
+
+    pc.oniceconnectionstatechange = () => {
+      if (pc.iceConnectionState === 'failed') {
+        setCallError(
+          'কলের অডিও/ভিডিও সংযোগ স্থাপন করা যায়নি। দুইজন ভিন্ন মোবাইল নেটওয়ার্কে থাকলে Settings-এ TURN সার্ভার যুক্ত করুন।'
+        );
+      }
     };
 
     return pc;
@@ -188,11 +223,11 @@ export function useWebRTCCall({
     const handleIncomingRow = (row: Record<string, unknown>) => {
       const call = mapCallRow(row);
       if (call.status !== 'ringing') {
+        // Only clean up if the caller canceled/ended while we were still ringing (never on 'active')
         if (
-          activeCallRef.current &&
-          activeCallRef.current.id === call.id &&
-          activeCallRef.current.calleeUid === myUid &&
-          activeCallRef.current.status === 'ringing'
+          (call.status === 'ended' || call.status === 'declined' || call.status === 'missed') &&
+          phaseRef.current === 'incoming' &&
+          activeCallRef.current?.id === call.id
         ) {
           cleanupResources();
         }
@@ -204,6 +239,8 @@ export function useWebRTCCall({
 
       if (!activeCallRef.current && !handledIncomingIdsRef.current.has(call.id)) {
         handledIncomingIdsRef.current.add(call.id);
+        activeCallRef.current = call;
+        phaseRef.current = 'incoming';
         setActiveCall(call);
         setPhase('incoming');
         if (soundEnabled) {
@@ -213,18 +250,20 @@ export function useWebRTCCall({
       }
     };
 
-    supabase
-      .from('calls')
-      .select('*')
-      .eq('callee_uid', myUid)
-      .eq('status', 'ringing')
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .then(({ data }) => {
-        if (data && data[0]) {
-          handleIncomingRow(data[0] as Record<string, unknown>);
-        }
-      });
+    const fetchRinging = () => {
+      supabase
+        .from('calls')
+        .select('*')
+        .eq('callee_uid', myUid)
+        .eq('status', 'ringing')
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .then(({ data }) => {
+          if (data && data[0]) {
+            handleIncomingRow(data[0] as Record<string, unknown>);
+          }
+        });
+    };
 
     const incomingChannel = supabase
       .channel(`amra-incoming-calls-${myUid}`)
@@ -242,18 +281,75 @@ export function useWebRTCCall({
           }
         }
       )
-      .subscribe();
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          fetchRinging();
+        }
+      });
 
     return () => {
       void supabase.removeChannel(incomingChannel);
     };
   }, [myUid, partner?.displayName, soundEnabled, cleanupResources, onNotifyIncoming]);
 
+  const processCallRowUpdate = useCallback(
+    async (row: Record<string, unknown>, pc?: RTCPeerConnection) => {
+      const data = mapCallRow(row);
+      activeCallRef.current = data;
+      setActiveCall(data);
+
+      if (data.status === 'active') {
+        stopRingtone();
+        if (pc && data.answerSdp && !pc.currentRemoteDescription) {
+          try {
+            await pc.setRemoteDescription({
+              type: 'answer',
+              sdp: data.answerSdp,
+            });
+            await flushPendingCandidates(pc);
+          } catch {
+            // Ignore duplicate SDP state errors
+          }
+        }
+        setPhase((prev) => {
+          if (prev !== 'active') {
+            startDurationTimer();
+          }
+          phaseRef.current = 'active';
+          return 'active';
+        });
+      } else if (
+        data.status === 'ended' ||
+        data.status === 'declined' ||
+        data.status === 'missed'
+      ) {
+        cleanupResources();
+      }
+    },
+    [cleanupResources, flushPendingCandidates, startDurationTimer]
+  );
+
   const attachCallDocListener = useCallback(
     (callId: string, pc?: RTCPeerConnection) => {
       if (callChannelRef.current) {
         void supabase.removeChannel(callChannelRef.current);
       }
+      if (syncPollRef.current) {
+        clearInterval(syncPollRef.current);
+      }
+
+      const fetchCallRow = () => {
+        supabase
+          .from('calls')
+          .select('*')
+          .eq('id', callId)
+          .maybeSingle()
+          .then(({ data }) => {
+            if (data) {
+              void processCallRowUpdate(data as Record<string, unknown>, pc);
+            }
+          });
+      };
 
       const channel = supabase
         .channel(`amra-call-doc-${callId}`)
@@ -265,44 +361,27 @@ export function useWebRTCCall({
             table: 'calls',
             filter: `id=eq.${callId}`,
           },
-          async (payload) => {
-            if (!payload.new || typeof payload.new !== 'object') return;
-            const data = mapCallRow(payload.new as Record<string, unknown>);
-            setActiveCall(data);
-
-            if (data.status === 'active') {
-              stopRingtone();
-              if (pc && data.answerSdp && !pc.currentRemoteDescription) {
-                try {
-                  await pc.setRemoteDescription({
-                    type: 'answer',
-                    sdp: data.answerSdp,
-                  });
-                  await flushPendingCandidates(pc);
-                } catch {
-                  // Ignore duplicate SDP state errors
-                }
-              }
-              setPhase((prev) => {
-                if (prev !== 'active') {
-                  startDurationTimer();
-                }
-                return 'active';
-              });
-            } else if (
-              data.status === 'ended' ||
-              data.status === 'declined' ||
-              data.status === 'missed'
-            ) {
-              cleanupResources();
+          (payload) => {
+            if (payload.new && typeof payload.new === 'object') {
+              void processCallRowUpdate(payload.new as Record<string, unknown>, pc);
             }
           }
         )
-        .subscribe();
+        .subscribe((status) => {
+          if (status === 'SUBSCRIBED') {
+            fetchCallRow();
+          }
+        });
 
       callChannelRef.current = channel;
+
+      // Lightweight fallback sync in case Realtime misses a rapid state transition
+      syncPollRef.current = setInterval(() => {
+        if (phaseRef.current === 'idle') return;
+        fetchCallRow();
+      }, 2500);
     },
-    [cleanupResources, flushPendingCandidates, startDurationTimer]
+    [processCallRowUpdate]
   );
 
   const attachCandidatesListener = useCallback(
@@ -334,16 +413,19 @@ export function useWebRTCCall({
         }
       };
 
-      supabase
-        .from('call_candidates')
-        .select('*')
-        .eq('call_id', callId)
-        .eq('kind', expectedKind)
-        .then(({ data }) => {
-          data?.forEach((row) => {
-            void processRow(row as Record<string, unknown>);
+      const fetchExistingCandidates = () => {
+        supabase
+          .from('call_candidates')
+          .select('*')
+          .eq('call_id', callId)
+          .eq('kind', expectedKind)
+          .order('created_at', { ascending: true })
+          .then(({ data }) => {
+            data?.forEach((row) => {
+              void processRow(row as Record<string, unknown>);
+            });
           });
-        });
+      };
 
       const channel = supabase
         .channel(`amra-call-cands-${callId}-${expectedKind}`)
@@ -361,9 +443,26 @@ export function useWebRTCCall({
             }
           }
         )
-        .subscribe();
+        .subscribe((status) => {
+          if (status === 'SUBSCRIBED') {
+            fetchExistingCandidates();
+          }
+        });
 
       candChannelRef.current = channel;
+
+      const candPoll = setInterval(() => {
+        if (
+          phaseRef.current === 'idle' ||
+          pcRef.current !== pc ||
+          pc.iceConnectionState === 'connected' ||
+          pc.iceConnectionState === 'completed'
+        ) {
+          clearInterval(candPoll);
+          return;
+        }
+        fetchExistingCandidates();
+      }, 2000);
     },
     []
   );
@@ -377,7 +476,11 @@ export function useWebRTCCall({
 
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
-          audio: true,
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
           video: type === 'video' ? { facingMode: 'user' } : false,
         });
         localStreamRef.current = stream;
@@ -389,8 +492,10 @@ export function useWebRTCCall({
         const pc = setupPeerConnection(stream);
         const callId = makeSafeId('call');
 
-        pc.onicecandidate = async (event) => {
-          if (!event.candidate) return;
+        let callRowInserted = false;
+        const bufferedLocalCandidates: RTCIceCandidate[] = [];
+
+        const uploadLocalCandidate = async (candidate: RTCIceCandidate) => {
           const candId = makeSafeId('ice');
           try {
             await supabase.from('call_candidates').insert({
@@ -400,17 +505,26 @@ export function useWebRTCCall({
               sender_uid: myUid,
               caller_uid: myUid,
               callee_uid: partnerUid,
-              candidate: event.candidate.candidate,
-              sdp_mid: event.candidate.sdpMid || '',
-              sdp_mline_index: event.candidate.sdpMLineIndex ?? 0,
+              candidate: candidate.candidate,
+              sdp_mid: candidate.sdpMid || '',
+              sdp_mline_index: candidate.sdpMLineIndex ?? 0,
             });
           } catch {
             // Ignore candidate write failure if call ended
           }
         };
 
+        pc.onicecandidate = (event) => {
+          if (!event.candidate) return;
+          if (!callRowInserted) {
+            bufferedLocalCandidates.push(event.candidate);
+            return;
+          }
+          void uploadLocalCandidate(event.candidate);
+        };
+
+        // Create offer first (does not trigger ICE gathering until setLocalDescription)
         const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
 
         const now = new Date().toISOString();
         const { data: insertedCall, error: insertError } = await supabase
@@ -438,10 +552,15 @@ export function useWebRTCCall({
           return;
         }
 
+        callRowInserted = true;
+
         if (insertedCall) {
-          setActiveCall(mapCallRow(insertedCall as Record<string, unknown>));
+          const mapped = mapCallRow(insertedCall as Record<string, unknown>);
+          activeCallRef.current = mapped;
+          setActiveCall(mapped);
         }
 
+        phaseRef.current = 'outgoing';
         setPhase('outgoing');
         if (soundEnabled) {
           startOutgoingRingback();
@@ -449,6 +568,15 @@ export function useWebRTCCall({
 
         attachCallDocListener(callId, pc);
         attachCandidatesListener(callId, 'answer', pc);
+
+        // Now set local description so ICE gathering starts AFTER calls row exists in Postgres
+        await pc.setLocalDescription(offer);
+
+        if (bufferedLocalCandidates.length > 0) {
+          const toFlush = [...bufferedLocalCandidates];
+          bufferedLocalCandidates.length = 0;
+          toFlush.forEach((c) => void uploadLocalCandidate(c));
+        }
       } catch (err) {
         cleanupResources();
         setCallError(mapMediaErrorBn(err));
@@ -471,9 +599,17 @@ export function useWebRTCCall({
     setCallError(null);
     stopRingtone();
 
+    // Immediately mark phase as active in ref so incoming ringing listener never cleans up on our own UPDATE
+    phaseRef.current = 'active';
+    setPhase('active');
+
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        audio: true,
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
         video: call.type === 'video' ? { facingMode: 'user' } : false,
       });
       localStreamRef.current = stream;
@@ -509,8 +645,22 @@ export function useWebRTCCall({
         sdp: call.offerSdp,
       });
 
+      // Attach offer ICE candidate listener before/while creating answer
+      attachCandidatesListener(call.id, 'offer', pc);
+
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
+
+      const now = new Date().toISOString();
+      const updatedLocalCall: CallSession = {
+        ...call,
+        status: 'active',
+        answerSdp: answer.sdp || '',
+        answerType: 'answer',
+        updatedAt: now,
+      };
+      activeCallRef.current = updatedLocalCall;
+      setActiveCall(updatedLocalCall);
 
       const { error: updateErr } = await supabase
         .from('calls')
@@ -518,7 +668,7 @@ export function useWebRTCCall({
           status: 'active',
           answer_sdp: answer.sdp || '',
           answer_type: 'answer',
-          updated_at: new Date().toISOString(),
+          updated_at: now,
         })
         .eq('id', call.id);
 
@@ -529,9 +679,6 @@ export function useWebRTCCall({
       }
 
       attachCallDocListener(call.id, pc);
-      attachCandidatesListener(call.id, 'offer', pc);
-
-      setPhase('active');
       startDurationTimer();
     } catch (err) {
       cleanupResources();
