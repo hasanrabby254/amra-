@@ -1,0 +1,6 @@
+{
+  "name": "আমরা (Amra)",
+  "description": "দুইজন কাছের মানুষের জন্য একান্ত ব্যক্তিগত মেসেজিং, ভয়েস এবং অডিও-ভিডিও কল অ্যাপ।",
+  "requestFramePermissions": ["microphone", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

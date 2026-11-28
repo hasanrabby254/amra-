@@ -1,0 +1,378 @@
+{
+  "entities": {
+    "RoomMeta": {
+      "title": "RoomMeta",
+      "description": "Tracks the two authorized member UIDs and locks registration once two accounts join.",
+      "type": "object",
+      "properties": {
+        "memberUids": {
+          "type": "array",
+          "description": "Ordered list of up to 2 authorized Firebase Auth UIDs."
+        },
+        "memberCount": {
+          "type": "integer",
+          "description": "Current number of registered room members (1 or 2)."
+        },
+        "isLocked": {
+          "type": "boolean",
+          "description": "True once two members have joined; prevents any third user from registering."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the private room was initialized."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last room membership update."
+        }
+      },
+      "required": ["memberUids", "memberCount", "isLocked", "createdAt", "updatedAt"]
+    },
+    "RegistrationGate": {
+      "title": "RegistrationGate",
+      "description": "Non-PII public registration availability status so the login screen knows if 2 accounts already exist.",
+      "type": "object",
+      "properties": {
+        "memberCount": {
+          "type": "integer",
+          "description": "Number of claimed seats (0, 1, or 2)."
+        },
+        "isClosed": {
+          "type": "boolean",
+          "description": "True when both seats are taken and registration is closed."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of update."
+        }
+      },
+      "required": ["memberCount", "isClosed", "updatedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public-to-partner profile, availability status, and typing state for each of the two room members (no PII stored).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the user."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Display name shown in the chat header and messages."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 1500,
+          "description": "Profile photo URL stored in Firebase Storage."
+        },
+        "availability": {
+          "type": "string",
+          "enum": ["available", "busy", "sleeping", "reply_later"],
+          "description": "Current availability status."
+        },
+        "backAtText": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Optional Bengali note indicating when the user will be back."
+        },
+        "isTyping": {
+          "type": "boolean",
+          "description": "Whether the user is currently typing."
+        },
+        "typingAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp when typing state was last updated."
+        },
+        "lastSeen": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp when the user was last active."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Account profile creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last profile or status update timestamp."
+        }
+      },
+      "required": ["uid", "displayName", "photoURL", "availability", "backAtText", "isTyping", "lastSeen", "createdAt", "updatedAt"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "A text, image, voice, gentle reply-later note, or call log message in the private chat.",
+      "type": "object",
+      "properties": {
+        "senderUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the sender."
+        },
+        "type": {
+          "type": "string",
+          "enum": ["text", "image", "voice", "auto_note", "call_log"],
+          "description": "Message content type."
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "Text body, image caption, or call log label."
+        },
+        "mediaUrl": {
+          "type": "string",
+          "maxLength": 1500,
+          "description": "Firebase Storage download URL for image or voice message."
+        },
+        "mediaDuration": {
+          "type": "number",
+          "description": "Duration in seconds for voice messages."
+        },
+        "waveform": {
+          "type": "array",
+          "description": "Normalized amplitude samples (max 64) for voice waveform rendering."
+        },
+        "replyToId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "ID of the referenced message when replying."
+        },
+        "replyToSenderUid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "UID of the original message sender."
+        },
+        "replyToText": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Truncated preview of the replied message."
+        },
+        "replyToType": {
+          "type": "string",
+          "enum": ["none", "text", "image", "voice", "auto_note", "call_log"],
+          "description": "Type of the replied message."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["sent", "delivered", "seen"],
+          "description": "Delivery and read receipt status."
+        },
+        "deliveredAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp when delivered to recipient."
+        },
+        "seenAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp when seen by recipient."
+        },
+        "isEdited": {
+          "type": "boolean",
+          "description": "True if the sender edited the text message."
+        },
+        "editedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp of last edit."
+        },
+        "isDeleted": {
+          "type": "boolean",
+          "description": "True if the sender soft-deleted the message."
+        },
+        "replyLaterFlag": {
+          "type": "boolean",
+          "description": "True when the recipient flagged this message to reply later."
+        },
+        "replyLaterBy": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "UID of the user who flagged this message for later reply."
+        },
+        "replyLaterResolved": {
+          "type": "boolean",
+          "description": "True once the pending reply has been answered or dismissed."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of message creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "senderUid",
+        "type",
+        "text",
+        "mediaUrl",
+        "mediaDuration",
+        "waveform",
+        "replyToId",
+        "replyToSenderUid",
+        "replyToText",
+        "replyToType",
+        "status",
+        "isEdited",
+        "isDeleted",
+        "replyLaterFlag",
+        "replyLaterBy",
+        "replyLaterResolved",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CallSession": {
+      "title": "CallSession",
+      "description": "WebRTC signaling session for 1-to-1 audio or video calls.",
+      "type": "object",
+      "properties": {
+        "callerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "calleeUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["audio", "video"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ringing", "active", "ended", "declined", "missed"]
+        },
+        "offerSdp": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "offerType": {
+          "type": "string",
+          "enum": ["offer", ""]
+        },
+        "answerSdp": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "answerType": {
+          "type": "string",
+          "enum": ["answer", ""]
+        },
+        "durationSeconds": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "endedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "callerUid",
+        "calleeUid",
+        "type",
+        "status",
+        "offerSdp",
+        "offerType",
+        "answerSdp",
+        "answerType",
+        "durationSeconds",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "IceCandidate": {
+      "title": "IceCandidate",
+      "description": "WebRTC ICE candidate exchanged via Firestore signaling subcollection.",
+      "type": "object",
+      "properties": {
+        "senderUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "callerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "calleeUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "candidate": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "sdpMid": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "sdpMLineIndex": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["senderUid", "callerUid", "calleeUid", "candidate", "sdpMid", "sdpMLineIndex", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/roomMeta/{docId}": {
+      "schema": { "$ref": "#/entities/RoomMeta" },
+      "description": "Singleton room membership document (docId='main') enforcing the strict 2-user limit."
+    },
+    "/registrationGate/{docId}": {
+      "schema": { "$ref": "#/entities/RegistrationGate" },
+      "description": "Singleton registration status document (docId='main') without any PII."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Profile and availability state for each of the two authorized users."
+    },
+    "/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/Message" },
+      "description": "All messages in the private two-person conversation."
+    },
+    "/calls/{callId}": {
+      "schema": { "$ref": "#/entities/CallSession" },
+      "description": "Active and historical WebRTC call signaling sessions."
+    },
+    "/calls/{callId}/offerCandidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/IceCandidate" },
+      "description": "ICE candidates submitted by the call initiator."
+    },
+    "/calls/{callId}/answerCandidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/IceCandidate" },
+      "description": "ICE candidates submitted by the callee."
+    }
+  }
+}
