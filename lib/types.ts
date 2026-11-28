@@ -22,17 +22,15 @@ export const LIMITS = {
   VOICE_MAX_SECONDS: 1800,
 } as const;
 
-export interface RoomMeta {
-  memberUids: string[];
-  memberCount: number;
-  isLocked: boolean;
+export interface Conversation {
+  id: string;
+  userA: string;
+  userB: string;
+  lastMessageText: string;
+  lastMessageType: MessageType | 'none';
+  lastMessageSenderUid: string;
+  lastMessageAt: TimestampValue;
   createdAt: TimestampValue;
-  updatedAt: TimestampValue;
-}
-
-export interface RegistrationGate {
-  memberCount: number;
-  isClosed: boolean;
   updatedAt: TimestampValue;
 }
 
@@ -43,6 +41,7 @@ export interface UserProfile {
   availability: AvailabilityStatus;
   backAtText: string;
   isTyping: boolean;
+  typingConvId: string;
   typingAt?: TimestampValue;
   lastSeen: TimestampValue;
   createdAt: TimestampValue;
@@ -51,7 +50,9 @@ export interface UserProfile {
 
 export interface ChatMessage {
   id: string;
+  conversationId: string;
   senderUid: string;
+  recipientUid: string;
   type: MessageType;
   text: string;
   mediaUrl: string;
@@ -76,6 +77,7 @@ export interface ChatMessage {
 
 export interface CallSession {
   id: string;
+  conversationId: string;
   callerUid: string;
   calleeUid: string;
   type: CallType;
@@ -161,14 +163,21 @@ export function getAvailabilityMeta(status: AvailabilityStatus | undefined): Ava
   );
 }
 
-// Supabase Postgres snake_case row mappers
-export function mapRoomMetaRow(row: Record<string, unknown>): RoomMeta {
+export function makeConversationId(uid1: string, uid2: string): string {
+  return uid1 < uid2 ? `${uid1}__${uid2}` : `${uid2}__${uid1}`;
+}
+
+export function mapConversationRow(row: Record<string, unknown>): Conversation {
   return {
-    memberUids: Array.isArray(row.member_uids) ? (row.member_uids as string[]) : [],
-    memberCount: Number(row.member_count ?? 0),
-    isLocked: Boolean(row.is_locked),
-    createdAt: (row.created_at as string) ?? null,
-    updatedAt: (row.updated_at as string) ?? null,
+    id: String(row.id ?? ''),
+    userA: String(row.user_a ?? ''),
+    userB: String(row.user_b ?? ''),
+    lastMessageText: String(row.last_message_text ?? ''),
+    lastMessageType: (row.last_message_type as MessageType | 'none') ?? 'none',
+    lastMessageSenderUid: String(row.last_message_sender_uid ?? ''),
+    lastMessageAt: (row.last_message_at as string | null) ?? null,
+    createdAt: (row.created_at as string | null) ?? null,
+    updatedAt: (row.updated_at as string | null) ?? null,
   };
 }
 
@@ -180,6 +189,7 @@ export function mapProfileRow(row: Record<string, unknown>): UserProfile {
     availability: (row.availability as AvailabilityStatus) ?? 'available',
     backAtText: String(row.back_at_text ?? ''),
     isTyping: Boolean(row.is_typing),
+    typingConvId: String(row.typing_conv_id ?? ''),
     typingAt: (row.typing_at as string | null) ?? null,
     lastSeen: (row.last_seen as string | null) ?? null,
     createdAt: (row.created_at as string | null) ?? null,
@@ -190,7 +200,9 @@ export function mapProfileRow(row: Record<string, unknown>): UserProfile {
 export function mapMessageRow(row: Record<string, unknown>): ChatMessage {
   return {
     id: String(row.id ?? ''),
+    conversationId: String(row.conversation_id ?? ''),
     senderUid: String(row.sender_uid ?? ''),
+    recipientUid: String(row.recipient_uid ?? ''),
     type: (row.type as MessageType) ?? 'text',
     text: String(row.text ?? ''),
     mediaUrl: String(row.media_url ?? ''),
@@ -217,6 +229,7 @@ export function mapMessageRow(row: Record<string, unknown>): ChatMessage {
 export function mapCallRow(row: Record<string, unknown>): CallSession {
   return {
     id: String(row.id ?? ''),
+    conversationId: String(row.conversation_id ?? ''),
     callerUid: String(row.caller_uid ?? ''),
     calleeUid: String(row.callee_uid ?? ''),
     type: (row.type as CallType) ?? 'audio',

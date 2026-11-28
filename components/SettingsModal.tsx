@@ -24,6 +24,7 @@ interface SettingsModalProps {
   open: boolean;
   me: UserProfile;
   userEmail: string | null;
+  hasActiveConversation: boolean;
   preferences: AppPreferences;
   onClose: () => void;
   onUpdateProfile: (displayName: string, photoURL: string) => Promise<void>;
@@ -37,6 +38,7 @@ export function SettingsModal({
   open,
   me,
   userEmail,
+  hasActiveConversation,
   preferences,
   onClose,
   onUpdateProfile,
@@ -343,19 +345,19 @@ export function SettingsModal({
 
               {/* Clear Chat & Sign Out */}
               <div className="space-y-2.5 pt-4 border-t border-[#E5DEC9] dark:border-[#2F3431]">
-                {!confirmClear ? (
+                {hasActiveConversation && (!confirmClear ? (
                   <button
                     type="button"
                     onClick={() => setConfirmClear(true)}
                     className="w-full min-h-[44px] flex items-center justify-center gap-2 rounded-xl border border-red-500/25 text-red-700 dark:text-red-400 hover:bg-red-500/10 text-sm font-medium transition-colors cursor-pointer"
                   >
                     <Trash2 className="h-4 w-4" />
-                    <span>সম্পূর্ণ চ্যাট মুছুন</span>
+                    <span>এই চ্যাটটি মুছুন</span>
                   </button>
                 ) : (
                   <div className="rounded-2xl border border-red-500/30 bg-red-500/10 p-4 space-y-3">
                     <p className="text-xs text-red-800 dark:text-red-200 leading-relaxed">
-                      আপনি কি নিশ্চিত? এতে এই চ্যাটের সব মেসেজ স্থায়ীভাবে মুছে যাবে।
+                      আপনি কি নিশ্চিত? এতে এই কথোপকথনের সব মেসেজ স্থায়ীভাবে মুছে যাবে।
                     </p>
                     <div className="flex gap-2">
                       <button
@@ -375,7 +377,7 @@ export function SettingsModal({
                       </button>
                     </div>
                   </div>
-                )}
+                ))}
 
                 <button
                   type="button"

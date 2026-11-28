@@ -1,26 +1,41 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
-import { Lock, LogIn, UserPlus, HelpCircle, ChevronDown, ChevronUp, AlertCircle, CheckCircle2 } from 'lucide-react';
+import React, { useState } from 'react';
+import {
+  LogIn,
+  UserPlus,
+  HelpCircle,
+  ChevronDown,
+  ChevronUp,
+  AlertCircle,
+  CheckCircle2,
+  Users,
+  ArrowLeft,
+} from 'lucide-react';
 import { isMissingSchemaError, isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { mapSupabaseAuthErrorBn } from '@/lib/bengali';
 import { LIMITS } from '@/lib/types';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface AuthScreenProps {
+  initialMode?: 'login' | 'register';
   externalError?: string | null;
   onClearExternalError?: () => void;
-  onSeatClaimed?: () => void;
+  onAuthenticated?: () => void;
+  onBackToLanding?: () => void;
 }
 
-export function AuthScreen({ externalError, onClearExternalError, onSeatClaimed }: AuthScreenProps) {
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+export function AuthScreen({
+  initialMode = 'login',
+  externalError,
+  onClearExternalError,
+  onAuthenticated,
+  onBackToLanding,
+}: AuthScreenProps) {
+  const [mode, setMode] = useState<'login' | 'register'>(initialMode);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [isClosed, setIsClosed] = useState(false);
-  const [memberCount, setMemberCount] = useState(0);
-  const [loadingGate, setLoadingGate] = useState(isSupabaseConfigured);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(
     isSupabaseConfigured ? null : 'Supabase Environment Variables সেট করা নেই।'
@@ -28,53 +43,13 @@ export function AuthScreen({ externalError, onClearExternalError, onSeatClaimed 
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [showSetupHelp, setShowSetupHelp] = useState(false);
 
-  // Check non-PII registration gate once on mount so UI knows if 2 accounts already exist
-  useEffect(() => {
-    if (!isSupabaseConfigured) return;
-    let cancelled = false;
-
-    supabase
-      .from('registration_gate')
-      .select('member_count, is_closed')
-      .eq('id', 'main')
-      .maybeSingle()
-      .then(({ data, error: gateErr }) => {
-        if (cancelled) return;
-        if (gateErr) {
-          if (isMissingSchemaError(gateErr)) {
-            setError('Supabase-এ এখনো ডাটাবেজ টেবিল তৈরি হয়নি। নিচের সেটআপ গাইড দেখে SQL স্ক্রিপ্টটি Run করুন।');
-            setShowSetupHelp(true);
-          }
-          setLoadingGate(false);
-          return;
-        }
-        if (data) {
-          const closed = Boolean(data.is_closed);
-          setIsClosed(closed);
-          setMemberCount(Number(data.member_count ?? 0));
-          if (closed) {
-            setMode('login');
-          }
-        }
-        setLoadingGate(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const claimRoomSeat = async (displayName: string) => {
+  const ensureUserProfile = async (displayName: string) => {
     const cleanName = displayName.trim().slice(0, LIMITS.DISPLAY_NAME_MAX) || 'বন্ধু';
-    const { error: rpcErr } = await supabase.rpc('claim_room_seat', {
+    const { error: rpcErr } = await supabase.rpc('ensure_user_profile', {
       p_display_name: cleanName,
     });
 
     if (rpcErr) {
-      const msg = String(rpcErr.message || '').toUpperCase();
-      if (msg.includes('ROOM_FULL')) {
-        throw new Error('ROOM_FULL');
-      }
       if (isMissingSchemaError(rpcErr)) {
         throw new Error('SCHEMA_MISSING');
       }
@@ -95,10 +70,6 @@ export function AuthScreen({ externalError, onClearExternalError, onSeatClaimed 
     }
 
     if (mode === 'register') {
-      if (isClosed) {
-        setError('দুইজন সদস্য যুক্ত হয়ে গেছেন। নতুন নিবন্ধন বন্ধ আছে।');
-        return;
-      }
       if (!name.trim()) {
         setError('আপনার নাম লিখুন।');
         return;
@@ -112,20 +83,6 @@ export function AuthScreen({ externalError, onClearExternalError, onSeatClaimed 
     setSubmitting(true);
     try {
       if (mode === 'register') {
-        const { data: gateData } = await supabase
-          .from('registration_gate')
-          .select('is_closed')
-          .eq('id', 'main')
-          .maybeSingle();
-
-        if (gateData?.is_closed) {
-          setIsClosed(true);
-          setMode('login');
-          setError('দুইজন সদস্য যুক্ত হয়ে গেছেন। নতুন নিবন্ধন বন্ধ আছে।');
-          setSubmitting(false);
-          return;
-        }
-
         const cleanName = name.trim().slice(0, LIMITS.DISPLAY_NAME_MAX);
         const { data: signUpData, error: signUpErr } = await supabase.auth.signUp({
           email: cleanEmail,
@@ -139,7 +96,6 @@ export function AuthScreen({ externalError, onClearExternalError, onSeatClaimed 
           const mapped = mapSupabaseAuthErrorBn(signUpErr);
           setError(mapped.message);
           if (mapped.needsSetupHelp) setShowSetupHelp(true);
-          setSubmitting(false);
           return;
         }
 
@@ -149,24 +105,19 @@ export function AuthScreen({ externalError, onClearExternalError, onSeatClaimed 
           );
           setMode('login');
           setShowSetupHelp(true);
-          setSubmitting(false);
           return;
         }
 
         try {
-          await claimRoomSeat(cleanName);
-          onSeatClaimed?.();
-        } catch (roomErr) {
-          await supabase.auth.signOut();
-          if (roomErr instanceof Error && roomErr.message === 'ROOM_FULL') {
-            setError('দুঃখিত, এই প্রাইভেট স্পেসে ইতিমধ্যে দুইজন সদস্য আছেন। নতুন অ্যাকাউন্ট অনুমোদিত নয়।');
-          } else if (roomErr instanceof Error && roomErr.message === 'SCHEMA_MISSING') {
-            setError('Supabase SQL Editor-এ schema.sql কোডটি আগে Run করুন।');
+          await ensureUserProfile(cleanName);
+          onAuthenticated?.();
+        } catch (profileErr) {
+          if (profileErr instanceof Error && profileErr.message === 'SCHEMA_MISSING') {
+            setError('Supabase SQL Editor-এ নতুন schema.sql কোডটি আগে Run করুন।');
             setShowSetupHelp(true);
           } else {
-            setError('অ্যাকাউন্ট যুক্ত করতে সমস্যা হয়েছে। আবার চেষ্টা করুন।');
+            setError('প্রোফাইল তৈরি করতে সমস্যা হয়েছে। আবার চেষ্টা করুন।');
           }
-          setSubmitting(false);
           return;
         }
       } else {
@@ -179,7 +130,6 @@ export function AuthScreen({ externalError, onClearExternalError, onSeatClaimed 
           const mapped = mapSupabaseAuthErrorBn(signInErr);
           setError(mapped.message);
           if (mapped.needsSetupHelp) setShowSetupHelp(true);
-          setSubmitting(false);
           return;
         }
 
@@ -189,19 +139,15 @@ export function AuthScreen({ externalError, onClearExternalError, onSeatClaimed 
           'বন্ধু';
 
         try {
-          await claimRoomSeat(fallbackName);
-          onSeatClaimed?.();
-        } catch (roomErr) {
-          await supabase.auth.signOut();
-          if (roomErr instanceof Error && roomErr.message === 'ROOM_FULL') {
-            setError('এই স্পেসটি অন্য দুইজন সদস্যের জন্য সংরক্ষিত।');
-          } else if (roomErr instanceof Error && roomErr.message === 'SCHEMA_MISSING') {
-            setError('Supabase SQL Editor-এ schema.sql কোডটি আগে Run করুন।');
+          await ensureUserProfile(fallbackName);
+          onAuthenticated?.();
+        } catch (profileErr) {
+          if (profileErr instanceof Error && profileErr.message === 'SCHEMA_MISSING') {
+            setError('Supabase SQL Editor-এ নতুন schema.sql কোডটি আগে Run করুন।');
             setShowSetupHelp(true);
           } else {
-            setError('রুমে প্রবেশ করতে সমস্যা হয়েছে।');
+            setError('প্রবেশ করতে সমস্যা হয়েছে। আবার চেষ্টা করুন।');
           }
-          setSubmitting(false);
           return;
         }
       }
@@ -215,6 +161,19 @@ export function AuthScreen({ externalError, onClearExternalError, onSeatClaimed 
   return (
     <div className="min-h-dvh bg-[#FAF7F2] dark:bg-[#141615] flex flex-col items-center justify-center p-4 sm:p-6">
       <div className="w-full max-w-md">
+        {onBackToLanding && (
+          <div className="mb-4">
+            <button
+              type="button"
+              onClick={onBackToLanding}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#5C5B55] dark:text-[#A3A198] hover:text-[#1C1E1C] dark:hover:text-[#F3F1EB] cursor-pointer py-1"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>মূল পাতায় ফিরুন</span>
+            </button>
+          </div>
+        )}
+
         <div className="text-center mb-6">
           <div className="mx-auto mb-3 h-14 w-14 rounded-2xl overflow-hidden shadow-sm border border-[#E5DEC9] dark:border-[#2F3431]">
             <img src="/icon.svg" alt="আমরা লোগো" className="h-full w-full object-cover" />
@@ -223,65 +182,53 @@ export function AuthScreen({ externalError, onClearExternalError, onSeatClaimed 
             আমরা
           </h1>
           <p className="mt-1.5 text-sm text-[#5C5B55] dark:text-[#A3A198] max-w-xs mx-auto">
-            শুধু দুইজনের শান্ত ও ব্যক্তিগত কথা বলার জায়গা
+            বন্ধু ও প্রিয়জনদের সাথে নির্ভার মেসেজ, ভয়েস ও ভিডিও কলের জায়গা
           </p>
         </div>
 
         <div className="rounded-3xl bg-white dark:bg-[#1D201E] border border-[#E5DEC9] dark:border-[#2F3431] p-6 sm:p-7 shadow-sm">
           <div className="mb-5 flex items-center justify-between text-xs text-[#5C5B55] dark:text-[#A3A198] border-b border-[#E5DEC9] dark:border-[#2F3431] pb-3.5">
-            <span>সদস্য ধারণক্ষমতা: দুইজন</span>
-            {loadingGate ? (
-              <span>যাচাই হচ্ছে...</span>
-            ) : isClosed ? (
-              <span className="inline-flex items-center gap-1 font-medium text-[#0F6E65] dark:text-[#2DD4BF]">
-                <Lock className="h-3.5 w-3.5" />
-                নিবন্ধন বন্ধ (২/২ পূর্ণ)
-              </span>
-            ) : (
-              <span className="font-medium text-[#0F6E65] dark:text-[#2DD4BF]">
-                {memberCount === 1 ? 'আর ১ জনের জায়গা আছে' : 'নিবন্ধন খোলা আছে'}
-              </span>
-            )}
+            <span className="inline-flex items-center gap-1.5">
+              <Users className="h-3.5 w-3.5 text-[#0F6E65] dark:text-[#2DD4BF]" />
+              সবার জন্য উন্মুক্ত
+            </span>
+            <span className="font-medium text-[#0F6E65] dark:text-[#2DD4BF]">
+              নতুন অ্যাকাউন্ট খোলা আছে
+            </span>
           </div>
 
-          {!isClosed ? (
-            <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-[#F2ECE1] dark:bg-[#262A27] p-1 mb-5">
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('login');
-                  setError(null);
-                  setInfoMsg(null);
-                }}
-                className={`min-h-[42px] rounded-lg text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                  mode === 'login'
-                    ? 'bg-white dark:bg-[#1D201E] text-[#1C1E1C] dark:text-[#F3F1EB] shadow-sm'
-                    : 'text-[#5C5B55] dark:text-[#A3A198] hover:text-[#1C1E1C] dark:hover:text-[#F3F1EB]'
-                }`}
-              >
-                লগইন করুন
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('register');
-                  setError(null);
-                  setInfoMsg(null);
-                }}
-                className={`min-h-[42px] rounded-lg text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                  mode === 'register'
-                    ? 'bg-white dark:bg-[#1D201E] text-[#1C1E1C] dark:text-[#F3F1EB] shadow-sm'
-                    : 'text-[#5C5B55] dark:text-[#A3A198] hover:text-[#1C1E1C] dark:hover:text-[#F3F1EB]'
-                }`}
-              >
-                নতুন অ্যাকাউন্ট
-              </button>
-            </div>
-          ) : (
-            <p className="mb-5 text-xs text-[#5C5B55] dark:text-[#A3A198] leading-relaxed">
-              এই প্রাইভেট রুমের দুইজন সদস্যই যুক্ত হয়েছেন। আপনার ইমেইল ও পাসওয়ার্ড দিয়ে প্রবেশ করুন।
-            </p>
-          )}
+          <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-[#F2ECE1] dark:bg-[#262A27] p-1 mb-5">
+            <button
+              type="button"
+              onClick={() => {
+                setMode('login');
+                setError(null);
+                setInfoMsg(null);
+              }}
+              className={`min-h-[42px] rounded-lg text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                mode === 'login'
+                  ? 'bg-white dark:bg-[#1D201E] text-[#1C1E1C] dark:text-[#F3F1EB] shadow-sm'
+                  : 'text-[#5C5B55] dark:text-[#A3A198] hover:text-[#1C1E1C] dark:hover:text-[#F3F1EB]'
+              }`}
+            >
+              লগইন করুন
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('register');
+                setError(null);
+                setInfoMsg(null);
+              }}
+              className={`min-h-[42px] rounded-lg text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                mode === 'register'
+                  ? 'bg-white dark:bg-[#1D201E] text-[#1C1E1C] dark:text-[#F3F1EB] shadow-sm'
+                  : 'text-[#5C5B55] dark:text-[#A3A198] hover:text-[#1C1E1C] dark:hover:text-[#F3F1EB]'
+              }`}
+            >
+              নতুন অ্যাকাউন্ট
+            </button>
+          </div>
 
           {infoMsg && (
             <div className="mb-4 flex items-start gap-2.5 rounded-2xl border border-[#0F6E65]/25 bg-[#0F6E65]/10 p-3.5 text-xs text-[#0F6E65] dark:text-[#2DD4BF] leading-relaxed">
@@ -298,7 +245,7 @@ export function AuthScreen({ externalError, onClearExternalError, onSeatClaimed 
           )}
 
           <form onSubmit={handleSubmit} className="space-y-4">
-            {mode === 'register' && !isClosed && (
+            {mode === 'register' && (
               <div>
                 <label
                   htmlFor="amra-name"
@@ -393,10 +340,10 @@ export function AuthScreen({ externalError, onClearExternalError, onSeatClaimed 
             {showSetupHelp && (
               <div className="mt-3 rounded-2xl bg-[#FAF7F2] dark:bg-[#141615] border border-[#E5DEC9] dark:border-[#2F3431] p-3.5 text-xs text-[#5C5B55] dark:text-[#A3A198] space-y-2 leading-relaxed">
                 <p className="font-medium text-[#1C1E1C] dark:text-[#F3F1EB]">
-                  প্রথমবার Supabase চালু করার ২টি ধাপ:
+                  সবার অ্যাকাউন্ট চালু রাখার জন্য ২টি ধাপ:
                 </p>
                 <ol className="list-decimal list-inside space-y-1">
-                  <li>Supabase Dashboard → <strong>SQL Editor</strong>-এ গিয়ে প্রজেক্টের <code className="font-mono">supabase/schema.sql</code> স্ক্রিপ্টটি Run করুন।</li>
+                  <li>Supabase Dashboard → <strong>SQL Editor</strong>-এ <code className="font-mono">supabase/schema.sql</code> স্ক্রিপ্টটি Run করুন।</li>
                   <li>সরাসরি সাইনআপের জন্য <strong>Authentication → Sign In / Providers → Email</strong> থেকে <em>Confirm email</em> বন্ধ করে Save করুন।</li>
                 </ol>
               </div>

@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { supabase } from '@/lib/supabase';
 import { getRtcConfiguration } from '@/lib/webrtc-config';
@@ -10,13 +10,19 @@ import {
   startOutgoingRingback,
   stopRingtone,
 } from '@/lib/sounds';
-import { mapCallRow, type CallSession, type CallType, type UserProfile } from '@/lib/types';
+import {
+  makeConversationId,
+  mapCallRow,
+  type CallSession,
+  type CallType,
+  type UserProfile,
+} from '@/lib/types';
 
 export type CallPhase = 'idle' | 'outgoing' | 'incoming' | 'active';
 
 interface UseWebRTCCallOptions {
   myUid: string | null;
-  partner: UserProfile | null;
+  profiles: Record<string, UserProfile>;
   soundEnabled: boolean;
   bengaliNumerals: boolean;
   onNotifyIncoming?: (callType: CallType, callerName: string) => void;
@@ -29,7 +35,7 @@ function makeSafeId(prefix: string): string {
 
 export function useWebRTCCall({
   myUid,
-  partner,
+  profiles,
   soundEnabled,
   bengaliNumerals,
   onNotifyIncoming,
@@ -58,6 +64,11 @@ export function useWebRTCCall({
   const pendingCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
   const addedCandidateIdsRef = useRef<Set<string>>(new Set());
   const handledIncomingIdsRef = useRef<Set<string>>(new Set());
+  const profilesRef = useRef(profiles);
+
+  useEffect(() => {
+    profilesRef.current = profiles;
+  }, [profiles]);
 
   useEffect(() => {
     activeCallRef.current = activeCall;
@@ -66,6 +77,13 @@ export function useWebRTCCall({
   useEffect(() => {
     phaseRef.current = phase;
   }, [phase]);
+
+  const callPartner = useMemo(() => {
+    if (!activeCall || !myUid) return null;
+    const otherUid =
+      activeCall.callerUid === myUid ? activeCall.calleeUid : activeCall.callerUid;
+    return profiles[otherUid] ?? null;
+  }, [activeCall, myUid, profiles]);
 
   const cleanupResources = useCallback(() => {
     stopRingtone();
@@ -121,31 +139,56 @@ export function useWebRTCCall({
     };
   }, [cleanupResources]);
 
-  const postCallLogMessage = useCallback(async (senderUid: string, text: string) => {
-    const msgId = makeSafeId('calllog');
-    const now = new Date().toISOString();
-    await supabase.from('messages').insert({
-      id: msgId,
-      sender_uid: senderUid,
-      type: 'call_log',
-      text,
-      media_url: '',
-      media_duration: 0,
-      waveform: [],
-      reply_to_id: '',
-      reply_to_sender_uid: '',
-      reply_to_text: '',
-      reply_to_type: 'none',
-      status: 'sent',
-      is_edited: false,
-      is_deleted: false,
-      reply_later_flag: false,
-      reply_later_by: '',
-      reply_later_resolved: false,
-      created_at: now,
-      updated_at: now,
-    });
-  }, []);
+  const postCallLogMessage = useCallback(
+    async (call: CallSession, senderUid: string, text: string) => {
+      const recipientUid =
+        senderUid === call.callerUid ? call.calleeUid : call.callerUid;
+      const convId =
+        call.conversationId || makeConversationId(call.callerUid, call.calleeUid);
+      const msgId = makeSafeId('calllog');
+      const now = new Date().toISOString();
+
+      await supabase.rpc('get_or_create_conversation', {
+        p_partner_uid: recipientUid,
+      });
+
+      await supabase.from('messages').insert({
+        id: msgId,
+        conversation_id: convId,
+        sender_uid: senderUid,
+        recipient_uid: recipientUid,
+        type: 'call_log',
+        text,
+        media_url: '',
+        media_duration: 0,
+        waveform: [],
+        reply_to_id: '',
+        reply_to_sender_uid: '',
+        reply_to_text: '',
+        reply_to_type: 'none',
+        status: 'sent',
+        is_edited: false,
+        is_deleted: false,
+        reply_later_flag: false,
+        reply_later_by: '',
+        reply_later_resolved: false,
+        created_at: now,
+        updated_at: now,
+      });
+
+      await supabase
+        .from('conversations')
+        .update({
+          last_message_text: text,
+          last_message_type: 'call_log',
+          last_message_sender_uid: senderUid,
+          last_message_at: now,
+          updated_at: now,
+        })
+        .eq('id', convId);
+    },
+    []
+  );
 
   const startDurationTimer = useCallback(() => {
     if (timerRef.current) clearInterval(timerRef.current);
@@ -208,7 +251,7 @@ export function useWebRTCCall({
     pc.oniceconnectionstatechange = () => {
       if (pc.iceConnectionState === 'failed') {
         setCallError(
-          'কলের অডিও/ভিডিও সংযোগ স্থাপন করা যায়নি। দুইজন ভিন্ন মোবাইল নেটওয়ার্কে থাকলে Settings-এ TURN সার্ভার যুক্ত করুন।'
+          'কলের অডিও/ভিডিও সংযোগ স্থাপন করা যায়নি। দুইজন ভিন্ন মোবাইল নেটওয়ার্কে থাকলে সেটিংস থেকে TURN সার্ভার যোগ করুন।'
         );
       }
     };
@@ -216,14 +259,13 @@ export function useWebRTCCall({
     return pc;
   }, []);
 
-  // Listen for incoming ringing calls for the current user
+  // Listen for incoming ringing calls from ANY user
   useEffect(() => {
     if (!myUid) return;
 
     const handleIncomingRow = (row: Record<string, unknown>) => {
       const call = mapCallRow(row);
       if (call.status !== 'ringing') {
-        // Only clean up if the caller canceled/ended while we were still ringing (never on 'active')
         if (
           (call.status === 'ended' || call.status === 'declined' || call.status === 'missed') &&
           phaseRef.current === 'incoming' &&
@@ -246,7 +288,8 @@ export function useWebRTCCall({
         if (soundEnabled) {
           startIncomingRingtone();
         }
-        onNotifyIncoming?.(call.type, partner?.displayName || 'বন্ধু');
+        const callerName = profilesRef.current[call.callerUid]?.displayName || 'বন্ধু';
+        onNotifyIncoming?.(call.type, callerName);
       }
     };
 
@@ -290,7 +333,7 @@ export function useWebRTCCall({
     return () => {
       void supabase.removeChannel(incomingChannel);
     };
-  }, [myUid, partner?.displayName, soundEnabled, cleanupResources, onNotifyIncoming]);
+  }, [myUid, soundEnabled, cleanupResources, onNotifyIncoming]);
 
   const processCallRowUpdate = useCallback(
     async (row: Record<string, unknown>, pc?: RTCPeerConnection) => {
@@ -375,7 +418,6 @@ export function useWebRTCCall({
 
       callChannelRef.current = channel;
 
-      // Lightweight fallback sync in case Realtime misses a rapid state transition
       syncPollRef.current = setInterval(() => {
         if (phaseRef.current === 'idle') return;
         fetchCallRow();
@@ -467,12 +509,12 @@ export function useWebRTCCall({
     []
   );
 
-  const partnerUid = partner?.uid ?? null;
-
   const startCall = useCallback(
-    async (type: CallType) => {
-      if (!myUid || !partnerUid || activeCallRef.current) return;
+    async (type: CallType, calleeUid: string, conversationId?: string) => {
+      if (!myUid || !calleeUid || myUid === calleeUid || activeCallRef.current) return;
       setCallError(null);
+
+      const convId = conversationId || makeConversationId(myUid, calleeUid);
 
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
@@ -504,7 +546,7 @@ export function useWebRTCCall({
               kind: 'offer',
               sender_uid: myUid,
               caller_uid: myUid,
-              callee_uid: partnerUid,
+              callee_uid: calleeUid,
               candidate: candidate.candidate,
               sdp_mid: candidate.sdpMid || '',
               sdp_mline_index: candidate.sdpMLineIndex ?? 0,
@@ -523,7 +565,6 @@ export function useWebRTCCall({
           void uploadLocalCandidate(event.candidate);
         };
 
-        // Create offer first (does not trigger ICE gathering until setLocalDescription)
         const offer = await pc.createOffer();
 
         const now = new Date().toISOString();
@@ -531,8 +572,9 @@ export function useWebRTCCall({
           .from('calls')
           .insert({
             id: callId,
+            conversation_id: convId,
             caller_uid: myUid,
-            callee_uid: partnerUid,
+            callee_uid: calleeUid,
             type,
             status: 'ringing',
             offer_sdp: offer.sdp || '',
@@ -569,7 +611,6 @@ export function useWebRTCCall({
         attachCallDocListener(callId, pc);
         attachCandidatesListener(callId, 'answer', pc);
 
-        // Now set local description so ICE gathering starts AFTER calls row exists in Postgres
         await pc.setLocalDescription(offer);
 
         if (bufferedLocalCandidates.length > 0) {
@@ -584,7 +625,6 @@ export function useWebRTCCall({
     },
     [
       myUid,
-      partnerUid,
       soundEnabled,
       setupPeerConnection,
       cleanupResources,
@@ -599,7 +639,6 @@ export function useWebRTCCall({
     setCallError(null);
     stopRingtone();
 
-    // Immediately mark phase as active in ref so incoming ringing listener never cleans up on our own UPDATE
     phaseRef.current = 'active';
     setPhase('active');
 
@@ -645,7 +684,6 @@ export function useWebRTCCall({
         sdp: call.offerSdp,
       });
 
-      // Attach offer ICE candidate listener before/while creating answer
       attachCandidatesListener(call.id, 'offer', pc);
 
       const answer = await pc.createAnswer();
@@ -713,7 +751,7 @@ export function useWebRTCCall({
         updated_at: now,
       })
       .eq('id', callId);
-    await postCallLogMessage(myUid, `${callTypeLabel} বাতিল করা হয়েছে`);
+    await postCallLogMessage(call, myUid, `${callTypeLabel} বাতিল করা হয়েছে`);
   }, [myUid, cleanupResources, postCallLogMessage]);
 
   const endCall = useCallback(async () => {
@@ -744,7 +782,7 @@ export function useWebRTCCall({
       const logText = wasRinging
         ? `মিসড ${callTypeLabel}`
         : `${callTypeLabel} · ${formatCallSummaryDurationBn(finalDuration, bengaliNumerals)}`;
-      await postCallLogMessage(call.callerUid, logText);
+      await postCallLogMessage(call, call.callerUid, logText);
     } catch {
       // Ignore if peer already terminated call simultaneously
     }
@@ -809,6 +847,7 @@ export function useWebRTCCall({
   return {
     phase,
     activeCall,
+    callPartner,
     localStream,
     remoteStream,
     isMuted,

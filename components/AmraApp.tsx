@@ -5,15 +5,14 @@ import type { User } from '@supabase/supabase-js';
 import {
   Phone,
   Video,
-  Settings,
-  BookmarkCheck,
-  SlidersHorizontal,
   ArrowDown,
+  ArrowLeft,
   Bell,
-  Copy,
-  Check,
   X,
   Clock,
+  SlidersHorizontal,
+  MessageCircle,
+  Home,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import {
@@ -33,26 +32,30 @@ import {
   DEFAULT_PREFERENCES,
   LIMITS,
   getAvailabilityMeta,
+  makeConversationId,
+  mapConversationRow,
   mapMessageRow,
   mapProfileRow,
-  mapRoomMetaRow,
   type AppPreferences,
   type AvailabilityStatus,
   type ChatMessage,
-  type RoomMeta,
+  type Conversation,
+  type MessageType,
   type UserProfile,
 } from '@/lib/types';
 import { useWebRTCCall } from '@/hooks/useWebRTCCall';
 import type { RecordedVoiceResult } from '@/hooks/useAudioRecorder';
 import { AuthScreen } from './AuthScreen';
+import { LandingPage } from './LandingPage';
+import { MessengerHomeView } from './MessengerHomeView';
 import { Avatar } from './Avatar';
+import { ConversationSidebar } from './ConversationSidebar';
 import { StatusPanel } from './StatusPanel';
 import { MessageBubble } from './MessageBubble';
 import { ChatComposer } from './ChatComposer';
 import { CallOverlay } from './CallOverlay';
 import { SettingsModal } from './SettingsModal';
 import { OfflineIndicator } from './OfflineIndicator';
-import { PWAInstallButton } from './PWAInstallButton';
 
 const PREFS_STORAGE_KEY = 'amra_preferences_v1';
 
@@ -65,12 +68,25 @@ export function AmraApp() {
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [unauthView, setUnauthView] = useState<'landing' | 'auth'>(() => {
+    if (typeof window === 'undefined') return 'landing';
+    const param = new URLSearchParams(window.location.search).get('auth');
+    return param === 'login' || param === 'register' ? 'auth' : 'landing';
+  });
+  const [authInitialMode, setAuthInitialMode] = useState<'login' | 'register'>(() => {
+    if (typeof window === 'undefined') return 'login';
+    const param = new URLSearchParams(window.location.search).get('auth');
+    return param === 'register' ? 'register' : 'login';
+  });
 
-  const [roomMeta, setRoomMeta] = useState<RoomMeta | null>(null);
-  const [roomChecked, setRoomChecked] = useState(false);
+  const [profileChecked, setProfileChecked] = useState(false);
   const [profiles, setProfiles] = useState<Record<string, UserProfile>>({});
+  const [conversations, setConversations] = useState<Conversation[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [messagesLoaded, setMessagesLoaded] = useState(false);
+
+  const [activePartnerUid, setActivePartnerUid] = useState<string | null>(null);
+  const [mobileRootTab, setMobileRootTab] = useState<'home' | 'chats'>('home');
 
   const [preferences, setPreferences] = useState<AppPreferences>(() => {
     if (typeof window === 'undefined') return DEFAULT_PREFERENCES;
@@ -89,7 +105,7 @@ export function AmraApp() {
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
 
-  const [mobileSheet, setMobileSheet] = useState<'none' | 'status' | 'pending'>('none');
+  const [statusSheetMode, setStatusSheetMode] = useState<'none' | 'status' | 'pending'>('none');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [showScrollDown, setShowScrollDown] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -100,6 +116,7 @@ export function AmraApp() {
   const bottomAnchorRef = useRef<HTMLDivElement | null>(null);
   const initialMessagesSnapRef = useRef(true);
   const seenMessageIdsRef = useRef<Set<string>>(new Set());
+  const activeConvIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -115,14 +132,13 @@ export function AmraApp() {
     }
   }, [preferences]);
 
-  // Register PWA Service Worker
   useEffect(() => {
     if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
       navigator.serviceWorker.register('/sw.js').catch(() => undefined);
     }
   }, []);
 
-  // Supabase Auth session & listener
+  // Auth listener
   useEffect(() => {
     let mounted = true;
     supabase.auth.getSession().then(({ data }) => {
@@ -136,11 +152,12 @@ export function AmraApp() {
       setAuthUser(nextUser);
       setAuthReady(true);
       if (!nextUser) {
-        setRoomMeta(null);
-        setRoomChecked(false);
+        setProfileChecked(false);
         setProfiles({});
+        setConversations([]);
         setMessages([]);
         setMessagesLoaded(false);
+        setActivePartnerUid(null);
         initialMessagesSnapRef.current = true;
         seenMessageIdsRef.current.clear();
       }
@@ -152,135 +169,49 @@ export function AmraApp() {
     };
   }, []);
 
-  // Load and subscribe to room membership (strict 2-user isolation)
-  const loadRoomMeta = useCallback(async (user: User) => {
-    const { data } = await supabase
-      .from('room_meta')
-      .select('*')
-      .eq('id', 'main')
-      .maybeSingle();
+  const myUid = authUser?.id ?? null;
 
-    if (!data) {
-      // Attempt claiming seat in case user verified email and logged in for the first time
-      const fallbackName =
-        (user.user_metadata?.display_name as string | undefined) ||
-        user.email?.split('@')[0] ||
-        'বন্ধু';
-      const { error: claimErr } = await supabase.rpc('claim_room_seat', {
-        p_display_name: fallbackName,
+  const activeConvId = useMemo(() => {
+    if (!myUid || !activePartnerUid) return null;
+    return makeConversationId(myUid, activePartnerUid);
+  }, [myUid, activePartnerUid]);
+
+  useEffect(() => {
+    activeConvIdRef.current = activeConvId;
+  }, [activeConvId]);
+
+  // Ensure current user profile exists and subscribe to ALL registered user profiles
+  const bootstrapMyProfile = useCallback(async (user: User) => {
+    const fallbackName =
+      (user.user_metadata?.display_name as string | undefined) ||
+      user.email?.split('@')[0] ||
+      'বন্ধু';
+
+    await supabase.rpc('ensure_user_profile', {
+      p_display_name: fallbackName,
+    });
+
+    const { data } = await supabase.from('profiles').select('*');
+    if (data) {
+      const map: Record<string, UserProfile> = {};
+      data.forEach((row) => {
+        const p = mapProfileRow(row as Record<string, unknown>);
+        map[p.uid] = p;
       });
-      if (claimErr) {
-        if (String(claimErr.message || '').toUpperCase().includes('ROOM_FULL')) {
-          setAuthError('এই প্রাইভেট স্পেসটি ইতিমধ্যে দুইজন সদস্যের জন্য পূর্ণ হয়ে গেছে।');
-          await supabase.auth.signOut();
-          return;
-        }
-        setRoomChecked(true);
-        return;
-      }
-      const { data: refetched } = await supabase
-        .from('room_meta')
-        .select('*')
-        .eq('id', 'main')
-        .maybeSingle();
-      if (refetched) {
-        setRoomMeta(mapRoomMetaRow(refetched as Record<string, unknown>));
-      }
-      setRoomChecked(true);
-      return;
+      setProfiles(map);
     }
-
-    const mapped = mapRoomMetaRow(data as Record<string, unknown>);
-    if (!mapped.memberUids.includes(user.id)) {
-      if (mapped.isLocked || mapped.memberCount >= 2) {
-        setAuthError('এই প্রাইভেট স্পেসটি ইতিমধ্যে দুইজন সদস্যের জন্য পূর্ণ হয়ে গেছে।');
-        await supabase.auth.signOut();
-        return;
-      }
-      const fallbackName =
-        (user.user_metadata?.display_name as string | undefined) ||
-        user.email?.split('@')[0] ||
-        'বন্ধু';
-      const { error: claimErr } = await supabase.rpc('claim_room_seat', {
-        p_display_name: fallbackName,
-      });
-      if (claimErr) {
-        setAuthError('এই প্রাইভেট স্পেসটি ইতিমধ্যে দুইজন সদস্যের জন্য পূর্ণ হয়ে গেছে।');
-        await supabase.auth.signOut();
-        return;
-      }
-      const { data: refetched } = await supabase
-        .from('room_meta')
-        .select('*')
-        .eq('id', 'main')
-        .maybeSingle();
-      if (refetched) {
-        setRoomMeta(mapRoomMetaRow(refetched as Record<string, unknown>));
-      }
-      setRoomChecked(true);
-      return;
-    }
-
-    setRoomMeta(mapped);
-    setRoomChecked(true);
+    setProfileChecked(true);
   }, []);
 
   useEffect(() => {
     if (!authUser) return;
     let active = true;
     Promise.resolve().then(() => {
-      if (active) void loadRoomMeta(authUser);
+      if (active) void bootstrapMyProfile(authUser);
     });
 
     const channel = supabase
-      .channel(`amra-room-meta-${authUser.id}`)
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'room_meta',
-          filter: 'id=eq.main',
-        },
-        (payload) => {
-          if (payload.new && typeof payload.new === 'object') {
-            setRoomMeta(mapRoomMetaRow(payload.new as Record<string, unknown>));
-            setRoomChecked(true);
-          }
-        }
-      )
-      .subscribe();
-
-    return () => {
-      active = false;
-      void supabase.removeChannel(channel);
-    };
-  }, [authUser, loadRoomMeta]);
-
-  const myUid = authUser?.id ?? null;
-  const isMember = Boolean(
-    myUid && roomMeta && roomMeta.memberUids.includes(myUid)
-  );
-
-  // Subscribe to both user profiles once verified as a room member
-  useEffect(() => {
-    if (!isMember) return;
-
-    supabase
-      .from('profiles')
-      .select('*')
-      .then(({ data }) => {
-        if (!data) return;
-        const map: Record<string, UserProfile> = {};
-        data.forEach((row) => {
-          const p = mapProfileRow(row as Record<string, unknown>);
-          map[p.uid] = p;
-        });
-        setProfiles(map);
-      });
-
-    const channel = supabase
-      .channel('amra-profiles-live')
+      .channel(`amra-all-profiles-${authUser.id}`)
       .on(
         'postgres_changes',
         {
@@ -307,22 +238,19 @@ export function AmraApp() {
       .subscribe();
 
     return () => {
+      active = false;
       void supabase.removeChannel(channel);
     };
-  }, [isMember]);
+  }, [authUser, bootstrapMyProfile]);
 
   const me = myUid ? profiles[myUid] ?? null : null;
-  const partner = useMemo(() => {
-    if (!myUid) return null;
-    const partnerEntry = Object.values(profiles).find((p) => p.uid !== myUid);
-    return partnerEntry ?? null;
-  }, [myUid, profiles]);
+  const activePartner = activePartnerUid ? profiles[activePartnerUid] ?? null : null;
 
   const hasMyProfile = Boolean(me);
 
-  // Presence heartbeat (updates last_seen every 45s while visible)
+  // Presence heartbeat (updates last_seen every 45s while signed in)
   useEffect(() => {
-    if (!isMember || !myUid || !hasMyProfile) return;
+    if (!myUid || !hasMyProfile) return;
     const beat = () => {
       const now = new Date().toISOString();
       supabase
@@ -334,7 +262,60 @@ export function AmraApp() {
     beat();
     const interval = setInterval(beat, 45_000);
     return () => clearInterval(interval);
-  }, [isMember, myUid, hasMyProfile]);
+  }, [myUid, hasMyProfile]);
+
+  // Subscribe to my conversations
+  useEffect(() => {
+    if (!myUid || !hasMyProfile) return;
+
+    const loadConversations = () => {
+      supabase
+        .from('conversations')
+        .select('*')
+        .or(`user_a.eq.${myUid},user_b.eq.${myUid}`)
+        .order('last_message_at', { ascending: false })
+        .then(({ data }) => {
+          if (!data) return;
+          setConversations(
+            data.map((row) => mapConversationRow(row as Record<string, unknown>))
+          );
+        });
+    };
+
+    loadConversations();
+
+    const channel = supabase
+      .channel(`amra-convs-${myUid}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'conversations',
+        },
+        (payload) => {
+          if (payload.new && typeof payload.new === 'object') {
+            const conv = mapConversationRow(payload.new as Record<string, unknown>);
+            if (conv.userA !== myUid && conv.userB !== myUid) return;
+            setConversations((prev) => {
+              const filtered = prev.filter((c) => c.id !== conv.id);
+              const next = [conv, ...filtered];
+              next.sort((a, b) => {
+                const ta = a.lastMessageAt ? new Date(a.lastMessageAt).getTime() : 0;
+                const tb = b.lastMessageAt ? new Date(b.lastMessageAt).getTime() : 0;
+                return tb - ta;
+              });
+              return next;
+            });
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [myUid, hasMyProfile]);
 
   // Browser notification dispatcher
   const sendBrowserNotification = useCallback(
@@ -361,27 +342,39 @@ export function AmraApp() {
     [preferences.browserNotificationsEnabled]
   );
 
+  const profilesRef = useRef(profiles);
+  useEffect(() => {
+    profilesRef.current = profiles;
+  }, [profiles]);
+
   const handleIncomingMessageEffects = useCallback(
     (msg: ChatMessage) => {
       if (!myUid) return;
       const isIncoming = msg.senderUid !== myUid;
       const isTabVisible =
         typeof document !== 'undefined' && document.visibilityState === 'visible';
+      const isThisChatOpen = activeConvIdRef.current === msg.conversationId;
 
       if (!initialMessagesSnapRef.current && !seenMessageIdsRef.current.has(msg.id)) {
         if (isIncoming && msg.type !== 'call_log') {
           if (preferences.soundEnabled) {
             playIncomingMessageSound();
           }
-          if (!isTabVisible) {
-            setUnreadCount((c) => c + 1);
+          if (!isTabVisible || !isThisChatOpen) {
+            if (!isTabVisible) {
+              setUnreadCount((c) => c + 1);
+            }
+            const senderName =
+              profilesRef.current[msg.senderUid]?.displayName || 'আমরা';
             const preview =
               msg.type === 'image'
                 ? msg.text || 'একটি ছবি পাঠিয়েছেন'
                 : msg.type === 'voice'
                 ? 'একটি ভয়েস মেসেজ পাঠিয়েছেন'
                 : msg.text;
-            void sendBrowserNotification(partner?.displayName || 'আমরা', preview);
+            if (!isTabVisible) {
+              void sendBrowserNotification(senderName, preview);
+            }
           }
         }
       }
@@ -389,7 +382,7 @@ export function AmraApp() {
 
       if (isIncoming && !msg.isDeleted && msg.status !== 'seen') {
         const now = new Date().toISOString();
-        if (isTabVisible) {
+        if (isTabVisible && isThisChatOpen) {
           supabase
             .from('messages')
             .update({
@@ -413,29 +406,34 @@ export function AmraApp() {
         }
       }
     },
-    [myUid, partner?.displayName, preferences.soundEnabled, sendBrowserNotification]
+    [myUid, preferences.soundEnabled, sendBrowserNotification]
   );
 
-  // Subscribe to real-time messages
+  // Subscribe to all my real-time messages across conversations
   useEffect(() => {
-    if (!isMember || !myUid) return;
+    if (!myUid || !hasMyProfile) return;
 
-    supabase
-      .from('messages')
-      .select('*')
-      .order('created_at', { ascending: true })
-      .then(({ data }) => {
-        const list = (data ?? []).map((row) =>
-          mapMessageRow(row as Record<string, unknown>)
-        );
-        setMessages(list);
-        setMessagesLoaded(true);
-        list.forEach((msg) => handleIncomingMessageEffects(msg));
-        initialMessagesSnapRef.current = false;
-      });
+    const loadAllMyMessages = () => {
+      supabase
+        .from('messages')
+        .select('*')
+        .or(`sender_uid.eq.${myUid},recipient_uid.eq.${myUid}`)
+        .order('created_at', { ascending: true })
+        .then(({ data }) => {
+          const list = (data ?? []).map((row) =>
+            mapMessageRow(row as Record<string, unknown>)
+          );
+          setMessages(list);
+          setMessagesLoaded(true);
+          list.forEach((msg) => handleIncomingMessageEffects(msg));
+          initialMessagesSnapRef.current = false;
+        });
+    };
+
+    loadAllMyMessages();
 
     const channel = supabase
-      .channel('amra-messages-live')
+      .channel(`amra-messages-${myUid}`)
       .on(
         'postgres_changes',
         {
@@ -447,17 +445,7 @@ export function AmraApp() {
           if (payload.eventType === 'DELETE') {
             const oldId = String((payload.old as Record<string, unknown>)?.id ?? '');
             if (!oldId) {
-              // Full clear_room_messages() reload
-              supabase
-                .from('messages')
-                .select('*')
-                .order('created_at', { ascending: true })
-                .then(({ data }) => {
-                  const list = (data ?? []).map((row) =>
-                    mapMessageRow(row as Record<string, unknown>)
-                  );
-                  setMessages(list);
-                });
+              loadAllMyMessages();
               return;
             }
             setMessages((prev) => prev.filter((m) => m.id !== oldId));
@@ -466,6 +454,8 @@ export function AmraApp() {
 
           if (payload.new && typeof payload.new === 'object') {
             const incoming = mapMessageRow(payload.new as Record<string, unknown>);
+            if (incoming.senderUid !== myUid && incoming.recipientUid !== myUid) return;
+
             setMessages((prev) => {
               const idx = prev.findIndex((m) => m.id === incoming.id);
               if (idx >= 0) {
@@ -490,45 +480,66 @@ export function AmraApp() {
     return () => {
       void supabase.removeChannel(channel);
     };
-  }, [isMember, myUid, handleIncomingMessageEffects]);
+  }, [myUid, hasMyProfile, handleIncomingMessageEffects]);
 
-  // Mark seen and clear unread badge when tab returns to foreground
+  // Mark messages in the active conversation as seen when opened or tab returns to foreground
+  const markActiveConversationSeen = useCallback(() => {
+    if (!myUid || !activeConvId) return;
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+    const unseenIds = messages
+      .filter(
+        (m) =>
+          m.conversationId === activeConvId &&
+          m.senderUid !== myUid &&
+          m.status !== 'seen' &&
+          !m.isDeleted
+      )
+      .map((m) => m.id);
+
+    if (unseenIds.length > 0) {
+      const now = new Date().toISOString();
+      supabase
+        .from('messages')
+        .update({
+          status: 'seen',
+          delivered_at: now,
+          seen_at: now,
+          updated_at: now,
+        })
+        .in('id', unseenIds)
+        .then(() => undefined);
+    }
+  }, [myUid, activeConvId, messages]);
+
+  useEffect(() => {
+    markActiveConversationSeen();
+  }, [markActiveConversationSeen]);
+
   useEffect(() => {
     const onVisibility = () => {
-      if (document.visibilityState === 'visible' && myUid) {
+      if (document.visibilityState === 'visible') {
         setUnreadCount(0);
-        const unseenIds = messages
-          .filter((m) => m.senderUid !== myUid && m.status !== 'seen' && !m.isDeleted)
-          .map((m) => m.id);
-        if (unseenIds.length > 0) {
-          const now = new Date().toISOString();
-          supabase
-            .from('messages')
-            .update({
-              status: 'seen',
-              delivered_at: now,
-              seen_at: now,
-              updated_at: now,
-            })
-            .in('id', unseenIds)
-            .then(() => undefined);
-        }
+        markActiveConversationSeen();
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => document.removeEventListener('visibilitychange', onVisibility);
-  }, [myUid, messages]);
+  }, [markActiveConversationSeen]);
 
   // Update document title with unread badge
   useEffect(() => {
     if (unreadCount > 0) {
       document.title = `(${toBengaliDigits(unreadCount, preferences.bengaliNumerals)}) আমরা`;
     } else {
-      document.title = 'আমরা — দুইজনের নিজস্ব কথা বলার জায়গা';
+      document.title = 'আমরা — সবার জন্য নির্ভার মেসেঞ্জার';
     }
   }, [unreadCount, preferences.bengaliNumerals]);
 
-  // Auto-scroll to bottom when new messages arrive if near bottom
+  const activeMessages = useMemo(() => {
+    if (!activeConvId) return [];
+    return messages.filter((m) => m.conversationId === activeConvId);
+  }, [messages, activeConvId]);
+
   const scrollToBottom = useCallback((smooth = true) => {
     bottomAnchorRef.current?.scrollIntoView({
       behavior: smooth ? 'smooth' : 'auto',
@@ -536,13 +547,14 @@ export function AmraApp() {
   }, []);
 
   useEffect(() => {
+    if (!activeConvId) return;
     const el = scrollContainerRef.current;
     if (!el) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (distanceFromBottom < 220) {
-      scrollToBottom(messages.length > 1);
+    if (distanceFromBottom < 260) {
+      scrollToBottom(activeMessages.length > 1);
     }
-  }, [messages.length, scrollToBottom]);
+  }, [activeConvId, activeMessages.length, scrollToBottom]);
 
   const handleChatScroll = () => {
     const el = scrollContainerRef.current;
@@ -551,7 +563,7 @@ export function AmraApp() {
     setShowScrollDown(distance > 260);
   };
 
-  // WebRTC Call Hook
+  // Multi-user WebRTC Call Hook
   const handleNotifyIncomingCall = useCallback(
     (callType: 'audio' | 'video', callerName: string) => {
       if (document.hidden) {
@@ -565,14 +577,14 @@ export function AmraApp() {
   );
 
   const webrtc = useWebRTCCall({
-    myUid: isMember && myUid ? myUid : null,
-    partner,
+    myUid: hasMyProfile ? myUid : null,
+    profiles,
     soundEnabled: preferences.soundEnabled,
     bengaliNumerals: preferences.bengaliNumerals,
     onNotifyIncoming: handleNotifyIncomingCall,
   });
 
-  // Pending replies list
+  // Pending replies across ALL conversations
   const pendingReplies = useMemo(() => {
     if (!myUid) return [];
     return messages.filter(
@@ -583,6 +595,49 @@ export function AmraApp() {
         !m.isDeleted
     );
   }, [messages, myUid]);
+
+  // Conversation selection
+  const handleSelectPartner = useCallback(
+    async (partnerUid: string) => {
+      if (!myUid || partnerUid === myUid) return;
+      setActivePartnerUid(partnerUid);
+      setReplyingTo(null);
+      setEditingMessage(null);
+
+      const { data } = await supabase.rpc('get_or_create_conversation', {
+        p_partner_uid: partnerUid,
+      });
+      if (data && typeof data === 'object') {
+        const conv = mapConversationRow(data as Record<string, unknown>);
+        setConversations((prev) => {
+          if (prev.some((c) => c.id === conv.id)) return prev;
+          return [conv, ...prev];
+        });
+      }
+    },
+    [myUid]
+  );
+
+  const updateConversationPreview = useCallback(
+    async (convId: string, partnerUid: string, type: MessageType, previewText: string) => {
+      if (!myUid) return;
+      const now = new Date().toISOString();
+      await supabase.rpc('get_or_create_conversation', {
+        p_partner_uid: partnerUid,
+      });
+      await supabase
+        .from('conversations')
+        .update({
+          last_message_text: previewText.slice(0, 200),
+          last_message_type: type,
+          last_message_sender_uid: myUid,
+          last_message_at: now,
+          updated_at: now,
+        })
+        .eq('id', convId);
+    },
+    [myUid]
+  );
 
   // Actions
   const handleUpdateStatus = async (status: AvailabilityStatus, backAtText: string) => {
@@ -602,13 +657,14 @@ export function AmraApp() {
 
   const handleTypingChange = useCallback(
     (isTyping: boolean) => {
-      if (!myUid || !me) return;
-      if (me.isTyping === isTyping) return;
+      if (!myUid || !me || !activeConvId) return;
+      if (me.isTyping === isTyping && (!isTyping || me.typingConvId === activeConvId)) return;
       const now = new Date().toISOString();
       supabase
         .from('profiles')
         .update({
           is_typing: isTyping,
+          typing_conv_id: isTyping ? activeConvId : '',
           typing_at: now,
           last_seen: now,
           updated_at: now,
@@ -616,7 +672,7 @@ export function AmraApp() {
         .eq('uid', myUid)
         .then(() => undefined);
     },
-    [myUid, me]
+    [myUid, me, activeConvId]
   );
 
   const buildReplyFields = () => {
@@ -643,17 +699,24 @@ export function AmraApp() {
   };
 
   const handleSendText = async (text: string) => {
-    if (!myUid) return;
+    if (!myUid || !activePartnerUid || !activeConvId) return;
     const msgId = makeSafeId('msg');
     const replyFields = buildReplyFields();
     setReplyingTo(null);
     const now = new Date().toISOString();
+    const cleanText = text.slice(0, LIMITS.MESSAGE_TEXT_MAX);
+
+    await supabase.rpc('get_or_create_conversation', {
+      p_partner_uid: activePartnerUid,
+    });
 
     const { error } = await supabase.from('messages').insert({
       id: msgId,
+      conversation_id: activeConvId,
       sender_uid: myUid,
+      recipient_uid: activePartnerUid,
       type: 'text',
-      text: text.slice(0, LIMITS.MESSAGE_TEXT_MAX),
+      text: cleanText,
       media_url: '',
       media_duration: 0,
       waveform: [],
@@ -669,6 +732,7 @@ export function AmraApp() {
     });
 
     if (error) throw new Error('মেসেজ পাঠানো যায়নি।');
+    await updateConversationPreview(activeConvId, activePartnerUid, 'text', cleanText);
     if (preferences.soundEnabled) playSentMessageSound();
     scrollToBottom(true);
   };
@@ -701,7 +765,7 @@ export function AmraApp() {
   };
 
   const handleSendImage = async (file: File, caption: string) => {
-    if (!myUid) return;
+    if (!myUid || !activePartnerUid || !activeConvId) return;
     setUploadProgress(5);
     try {
       const compressed = await compressImageFile(file);
@@ -716,12 +780,19 @@ export function AmraApp() {
       const replyFields = buildReplyFields();
       setReplyingTo(null);
       const now = new Date().toISOString();
+      const cleanCaption = caption.slice(0, LIMITS.MESSAGE_TEXT_MAX);
+
+      await supabase.rpc('get_or_create_conversation', {
+        p_partner_uid: activePartnerUid,
+      });
 
       const { error } = await supabase.from('messages').insert({
         id: msgId,
+        conversation_id: activeConvId,
         sender_uid: myUid,
+        recipient_uid: activePartnerUid,
         type: 'image',
-        text: caption.slice(0, LIMITS.MESSAGE_TEXT_MAX),
+        text: cleanCaption,
         media_url: url.slice(0, LIMITS.MEDIA_URL_MAX),
         media_duration: 0,
         waveform: [],
@@ -737,6 +808,12 @@ export function AmraApp() {
       });
 
       if (error) throw new Error('ছবি পাঠানো যায়নি।');
+      await updateConversationPreview(
+        activeConvId,
+        activePartnerUid,
+        'image',
+        cleanCaption || 'ছবি পাঠিয়েছেন'
+      );
       if (preferences.soundEnabled) playSentMessageSound();
       scrollToBottom(true);
     } finally {
@@ -745,7 +822,7 @@ export function AmraApp() {
   };
 
   const handleSendVoice = async (recording: RecordedVoiceResult) => {
-    if (!myUid) return;
+    if (!myUid || !activePartnerUid || !activeConvId) return;
     setUploadProgress(5);
     try {
       const ext = recording.mimeType.includes('mp4') ? 'm4a' : 'webm';
@@ -761,9 +838,15 @@ export function AmraApp() {
       setReplyingTo(null);
       const now = new Date().toISOString();
 
+      await supabase.rpc('get_or_create_conversation', {
+        p_partner_uid: activePartnerUid,
+      });
+
       const { error } = await supabase.from('messages').insert({
         id: msgId,
+        conversation_id: activeConvId,
         sender_uid: myUid,
+        recipient_uid: activePartnerUid,
         type: 'voice',
         text: '',
         media_url: url.slice(0, LIMITS.MEDIA_URL_MAX),
@@ -781,6 +864,7 @@ export function AmraApp() {
       });
 
       if (error) throw new Error('ভয়েস মেসেজ পাঠানো যায়নি।');
+      await updateConversationPreview(activeConvId, activePartnerUid, 'voice', 'ভয়েস মেসেজ');
       if (preferences.soundEnabled) playSentMessageSound();
       scrollToBottom(true);
     } finally {
@@ -791,6 +875,9 @@ export function AmraApp() {
   const handleReplyLater = async (msg: ChatMessage) => {
     if (!myUid) return;
     const now = new Date().toISOString();
+    const otherUid = msg.senderUid === myUid ? msg.recipientUid : msg.senderUid;
+    const convId = msg.conversationId || makeConversationId(myUid, otherUid);
+
     await supabase
       .from('messages')
       .update({
@@ -802,11 +889,14 @@ export function AmraApp() {
       .eq('id', msg.id);
 
     const noteId = makeSafeId('note');
+    const noteText = 'দেখেছি, একটু পরে উত্তর দিচ্ছি';
     await supabase.from('messages').insert({
       id: noteId,
+      conversation_id: convId,
       sender_uid: myUid,
+      recipient_uid: otherUid,
       type: 'auto_note',
-      text: 'দেখেছি, একটু পরে উত্তর দিচ্ছি',
+      text: noteText,
       media_url: '',
       media_duration: 0,
       waveform: [],
@@ -823,6 +913,7 @@ export function AmraApp() {
       created_at: now,
       updated_at: now,
     });
+    await updateConversationPreview(convId, otherUid, 'auto_note', noteText);
   };
 
   const handleResolvePending = async (messageId: string) => {
@@ -840,13 +931,24 @@ export function AmraApp() {
   };
 
   const handleJumpToMessage = (messageId: string) => {
-    setMobileSheet('none');
-    const el = document.getElementById(`msg-${messageId}`);
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      setHighlightedMsgId(messageId);
-      setTimeout(() => setHighlightedMsgId(null), 1600);
+    setStatusSheetMode('none');
+    const targetMsg = messages.find((m) => m.id === messageId);
+    if (targetMsg && myUid) {
+      const otherUid =
+        targetMsg.senderUid === myUid ? targetMsg.recipientUid : targetMsg.senderUid;
+      if (otherUid && otherUid !== activePartnerUid) {
+        setActivePartnerUid(otherUid);
+      }
     }
+
+    setTimeout(() => {
+      const el = document.getElementById(`msg-${messageId}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        setHighlightedMsgId(messageId);
+        setTimeout(() => setHighlightedMsgId(null), 1600);
+      }
+    }, 80);
   };
 
   const handleUpdateProfile = async (displayName: string, photoURL: string) => {
@@ -877,9 +979,12 @@ export function AmraApp() {
   };
 
   const handleClearChat = async () => {
-    const { error } = await supabase.rpc('clear_room_messages');
+    if (!activeConvId) return;
+    const { error } = await supabase.rpc('clear_conversation_messages', {
+      p_conversation_id: activeConvId,
+    });
     if (error) throw new Error('চ্যাট মুছতে সমস্যা হয়েছে।');
-    setMessages([]);
+    setMessages((prev) => prev.filter((m) => m.conversationId !== activeConvId));
   };
 
   const handleCopyAppLink = async () => {
@@ -892,7 +997,6 @@ export function AmraApp() {
     }
   };
 
-  // Loading state while auth initializes
   if (!authReady) {
     return (
       <div className="min-h-dvh flex flex-col items-center justify-center bg-[#FAF7F2] dark:bg-[#141615] gap-3">
@@ -904,34 +1008,55 @@ export function AmraApp() {
     );
   }
 
-  // Unauthenticated view
   if (!authUser) {
     return (
       <>
         <OfflineIndicator />
-        <AuthScreen
-          externalError={authError}
-          onClearExternalError={() => setAuthError(null)}
-          onSeatClaimed={() => {
-            if (authUser) void loadRoomMeta(authUser);
-          }}
-        />
+        {unauthView === 'landing' ? (
+          <LandingPage
+            onEnterAuth={(mode) => {
+              setAuthInitialMode(mode);
+              setUnauthView('auth');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+          />
+        ) : (
+          <AuthScreen
+            key={authInitialMode}
+            initialMode={authInitialMode}
+            externalError={authError}
+            onClearExternalError={() => setAuthError(null)}
+            onBackToLanding={() => {
+              setUnauthView('landing');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            onAuthenticated={() => {
+              if (authUser) void bootstrapMyProfile(authUser);
+            }}
+          />
+        )}
       </>
     );
   }
 
-  // Loading room membership / profile
-  if (!roomChecked || !me) {
+  if (!profileChecked || !me || !myUid) {
     return (
       <div className="min-h-dvh flex flex-col items-center justify-center bg-[#FAF7F2] dark:bg-[#141615] gap-3 p-6 text-center">
         <p className="text-sm text-[#5C5B55] dark:text-[#A3A198]">
-          আপনার ব্যক্তিগত রুম প্রস্তুত করা হচ্ছে...
+          আপনার প্রোফাইল ও চ্যাট তালিকা লোড হচ্ছে...
         </p>
       </div>
     );
   }
 
-  const partnerMeta = getAvailabilityMeta(partner?.availability);
+  const partnerMeta = getAvailabilityMeta(activePartner?.availability);
+  const isPartnerTypingHere = Boolean(
+    activePartner &&
+      activePartner.isTyping &&
+      activeConvId &&
+      activePartner.typingConvId === activeConvId
+  );
+
   const showNotifPrompt =
     !notifBannerDismissed &&
     !preferences.browserNotificationsEnabled &&
@@ -943,75 +1068,82 @@ export function AmraApp() {
     <div className="h-dvh bg-[#FAF7F2] dark:bg-[#141615] text-[#1C1E1C] dark:text-[#F3F1EB] flex flex-col overflow-hidden">
       <OfflineIndicator />
 
-      {/* Main Centered Desktop Two-Column Shell */}
+      {/* Responsive Messenger Shell */}
       <div className="flex-1 min-h-0 mx-auto w-full max-w-6xl lg:py-4 lg:px-4 flex gap-4">
-        {/* Desktop Left Sidebar */}
-        <aside className="hidden lg:flex lg:w-[340px] shrink-0 flex-col rounded-3xl bg-white dark:bg-[#1D201E] border border-[#E5DEC9] dark:border-[#2F3431] overflow-hidden shadow-sm">
-          <div className="px-5 py-4 border-b border-[#E5DEC9] dark:border-[#2F3431] flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              <img src="/icon.svg" alt="আমরা" className="h-8 w-8 rounded-xl" />
-              <span className="text-lg font-bold tracking-tight">আমরা</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(true)}
-              aria-label="সেটিংস"
-              className="flex h-10 w-10 items-center justify-center rounded-full text-[#5C5B55] dark:text-[#A3A198] hover:bg-[#F2ECE1] dark:hover:bg-[#262A27] cursor-pointer"
-            >
-              <Settings className="h-5 w-5" />
-            </button>
-          </div>
-
-          <div className="flex-1 overflow-y-auto amra-scroll p-5">
-            <StatusPanel
-              me={me}
-              partner={partner}
-              pendingReplies={pendingReplies}
-              bengaliNumerals={preferences.bengaliNumerals}
-              onUpdateStatus={handleUpdateStatus}
-              onJumpToMessage={handleJumpToMessage}
-              onResolvePending={handleResolvePending}
-            />
-          </div>
-
-          <div className="px-5 py-3.5 border-t border-[#E5DEC9] dark:border-[#2F3431] space-y-2.5 bg-[#FAF7F2]/60 dark:bg-[#141615]/60">
-            <PWAInstallButton compact />
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <Avatar name={me.displayName} photoURL={me.photoURL} size="sm" />
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold truncate">{me.displayName}</p>
-                  <p className="text-[11px] text-[#5C5B55] dark:text-[#A3A198] truncate">
-                    {getAvailabilityMeta(me.availability).label}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSettingsOpen(true)}
-                className="text-xs font-medium text-[#0F6E65] dark:text-[#2DD4BF] hover:underline whitespace-nowrap cursor-pointer"
-              >
-                সেটিংস
-              </button>
-            </div>
-          </div>
+        {/* Left Pane: Conversations & People List */}
+        <aside
+          className={`${
+            activePartner
+              ? 'hidden lg:flex'
+              : mobileRootTab === 'chats'
+              ? 'flex'
+              : 'hidden lg:flex'
+          } w-full lg:w-[340px] shrink-0 flex-col lg:rounded-3xl bg-white dark:bg-[#1D201E] lg:border border-[#E5DEC9] dark:border-[#2F3431] overflow-hidden shadow-sm`}
+        >
+          <ConversationSidebar
+            me={me}
+            myUid={myUid}
+            profiles={profiles}
+            conversations={conversations}
+            messages={messages}
+            activePartnerUid={activePartnerUid}
+            pendingRepliesCount={pendingReplies.length}
+            bengaliNumerals={preferences.bengaliNumerals}
+            onSelectPartner={(uid) => void handleSelectPartner(uid)}
+            onGoHome={() => {
+              handleTypingChange(false);
+              setActivePartnerUid(null);
+              setMobileRootTab('home');
+            }}
+            onQuickCall={(type, uid) => {
+              void handleSelectPartner(uid);
+              void webrtc.startCall(type, uid, makeConversationId(myUid, uid));
+            }}
+            onOpenStatusSheet={() => setStatusSheetMode('status')}
+            onOpenPendingSheet={() => setStatusSheetMode('pending')}
+            onOpenSettings={() => setSettingsOpen(true)}
+          />
         </aside>
 
-        {/* Main Chat Column */}
-        <main className="flex-1 min-w-0 flex flex-col bg-white dark:bg-[#1D201E] lg:rounded-3xl lg:border border-[#E5DEC9] dark:border-[#2F3431] overflow-hidden shadow-sm">
-          <header className="shrink-0 bg-white/95 dark:bg-[#1D201E]/95 backdrop-blur-md border-b border-[#E5DEC9] dark:border-[#2F3431] px-3 sm:px-5 h-15 sm:h-16 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-              {partner ? (
-                <>
-                  <Avatar name={partner.displayName} photoURL={partner.photoURL} size="md" />
+        {/* Right Pane: Messenger Home View OR Active 1-to-1 Conversation */}
+        <main
+          className={`${
+            activePartner
+              ? 'flex'
+              : mobileRootTab === 'home'
+              ? 'flex'
+              : 'hidden lg:flex'
+          } flex-1 min-w-0 flex-col bg-white dark:bg-[#1D201E] lg:rounded-3xl lg:border border-[#E5DEC9] dark:border-[#2F3431] overflow-hidden shadow-sm`}
+        >
+          {activePartner && activeConvId ? (
+            <>
+              {/* Active Chat Header */}
+              <header className="shrink-0 bg-white/95 dark:bg-[#1D201E]/95 backdrop-blur-md border-b border-[#E5DEC9] dark:border-[#2F3431] px-2.5 sm:px-5 h-15 sm:h-16 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleTypingChange(false);
+                      setActivePartnerUid(null);
+                    }}
+                    aria-label="হোমে ফিরে যান"
+                    title="হোমে ফিরে যান"
+                    className="flex h-10 w-10 items-center justify-center rounded-full text-[#5C5B55] dark:text-[#A3A198] hover:bg-[#F2ECE1] dark:hover:bg-[#262A27] cursor-pointer shrink-0"
+                  >
+                    <ArrowLeft className="h-5 w-5" />
+                  </button>
+
+                  <Avatar
+                    name={activePartner.displayName}
+                    photoURL={activePartner.photoURL}
+                    size="md"
+                  />
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <h1 className="text-sm sm:text-base font-semibold truncate">
-                        {partner.displayName}
-                      </h1>
-                    </div>
+                    <h2 className="text-sm sm:text-base font-semibold truncate">
+                      {activePartner.displayName}
+                    </h2>
                     <div className="flex items-center gap-1.5 text-xs truncate">
-                      {partner.isTyping ? (
+                      {isPartnerTypingHere ? (
                         <span className="font-medium text-[#0F6E65] dark:text-[#2DD4BF]">
                           লিখছেন...
                         </span>
@@ -1020,11 +1152,13 @@ export function AmraApp() {
                           <span className={`font-medium ${partnerMeta.textColor}`}>
                             {partnerMeta.label}
                           </span>
-                          {partner.backAtText && (
+                          {activePartner.backAtText && (
                             <>
-                              <span aria-hidden="true" className="text-[#5C5B55] dark:text-[#A3A198]">·</span>
+                              <span aria-hidden="true" className="text-[#5C5B55] dark:text-[#A3A198]">
+                                ·
+                              </span>
                               <span className="text-[#5C5B55] dark:text-[#A3A198] truncate">
-                                {partner.backAtText}
+                                {activePartner.backAtText}
                               </span>
                             </>
                           )}
@@ -1032,26 +1166,14 @@ export function AmraApp() {
                       )}
                     </div>
                   </div>
-                </>
-              ) : (
-                <div className="flex items-center gap-2.5">
-                  <img src="/icon.svg" alt="আমরা" className="h-9 w-9 rounded-xl" />
-                  <div>
-                    <h1 className="text-sm sm:text-base font-semibold">আমরা</h1>
-                    <p className="text-xs text-[#5C5B55] dark:text-[#A3A198]">
-                      বন্ধুর যোগ দেওয়ার অপেক্ষায়
-                    </p>
-                  </div>
                 </div>
-              )}
-            </div>
 
-            <div className="flex items-center gap-1 shrink-0">
-              {partner && (
-                <>
+                <div className="flex items-center gap-1 shrink-0">
                   <button
                     type="button"
-                    onClick={() => webrtc.startCall('audio')}
+                    onClick={() =>
+                      void webrtc.startCall('audio', activePartner.uid, activeConvId)
+                    }
                     aria-label="অডিও কল করুন"
                     title="অডিও কল"
                     className="flex h-11 w-11 items-center justify-center rounded-full text-[#0F6E65] dark:text-[#2DD4BF] hover:bg-[#0F6E65]/10 transition-colors cursor-pointer"
@@ -1060,237 +1182,243 @@ export function AmraApp() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => webrtc.startCall('video')}
+                    onClick={() =>
+                      void webrtc.startCall('video', activePartner.uid, activeConvId)
+                    }
                     aria-label="ভিডিও কল করুন"
                     title="ভিডিও কল"
                     className="flex h-11 w-11 items-center justify-center rounded-full text-[#0F6E65] dark:text-[#2DD4BF] hover:bg-[#0F6E65]/10 transition-colors cursor-pointer"
                   >
                     <Video className="h-5 w-5" />
                   </button>
-                </>
-              )}
-
-              <button
-                type="button"
-                onClick={() => setMobileSheet('pending')}
-                aria-label="উত্তর বাকি তালিকা"
-                title="উত্তর বাকি আছে"
-                className="relative lg:hidden flex h-11 w-11 items-center justify-center rounded-full text-[#5C5B55] dark:text-[#A3A198] hover:bg-[#F2ECE1] dark:hover:bg-[#262A27] cursor-pointer"
-              >
-                <BookmarkCheck className="h-5 w-5" />
-                {pendingReplies.length > 0 && (
-                  <span className="absolute top-1.5 right-1.5 min-w-[18px] h-[18px] rounded-full bg-[#C2410C] text-white text-[10px] font-semibold flex items-center justify-center px-1 tabular-nums">
-                    {toBengaliDigits(pendingReplies.length, preferences.bengaliNumerals)}
-                  </span>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setMobileSheet('status')}
-                aria-label="আমার অবস্থা"
-                title="আমার অবস্থা"
-                className="lg:hidden flex h-11 w-11 items-center justify-center rounded-full text-[#5C5B55] dark:text-[#A3A198] hover:bg-[#F2ECE1] dark:hover:bg-[#262A27] cursor-pointer"
-              >
-                <SlidersHorizontal className="h-5 w-5" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setSettingsOpen(true)}
-                aria-label="সেটিংস"
-                title="সেটিংস"
-                className="lg:hidden flex h-11 w-11 items-center justify-center rounded-full text-[#5C5B55] dark:text-[#A3A198] hover:bg-[#F2ECE1] dark:hover:bg-[#262A27] cursor-pointer"
-              >
-                <Settings className="h-5 w-5" />
-              </button>
-            </div>
-          </header>
-
-          {showNotifPrompt && (
-            <div className="shrink-0 bg-[#FAF7F2] dark:bg-[#141615] border-b border-[#E5DEC9] dark:border-[#2F3431] px-4 py-2.5 flex items-center justify-between gap-3 text-xs">
-              <div className="flex items-center gap-2 text-[#5C5B55] dark:text-[#A3A198]">
-                <Bell className="h-4 w-4 text-[#0F6E65] dark:text-[#2DD4BF] shrink-0" />
-                <span>অন্য ট্যাবে থাকলে নতুন মেসেজ ও কলের নোটিফিকেশন পেতে চান?</span>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const ok = await handleRequestBrowserNotifications();
-                    setPreferences((p) => ({ ...p, browserNotificationsEnabled: ok }));
-                    setNotifBannerDismissed(true);
-                  }}
-                  className="rounded-lg bg-[#0F6E65] text-white px-3 py-1.5 font-medium hover:bg-[#0B5750] cursor-pointer"
-                >
-                  হ্যাঁ, চালু করুন
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setNotifBannerDismissed(true)}
-                  aria-label="বাদ দিন"
-                  className="p-1.5 text-[#5C5B55] hover:text-[#1C1E1C] dark:hover:text-white cursor-pointer"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-          )}
-
-          {partner && partner.availability !== 'available' && (
-            <div className="lg:hidden shrink-0 bg-[#FAF7F2] dark:bg-[#141615] border-b border-[#E5DEC9] dark:border-[#2F3431] px-4 py-2 flex items-center gap-2 text-xs text-[#5C5B55] dark:text-[#A3A198]">
-              <Clock className="h-3.5 w-3.5 text-[#C2410C] dark:text-orange-300 shrink-0" />
-              <span className="truncate">
-                <strong className="text-[#1C1E1C] dark:text-[#F3F1EB] font-medium">
-                  {partner.displayName}
-                </strong>{' '}
-                এখন {partnerMeta.label}
-                {partner.backAtText ? ` · ${partner.backAtText}` : ''}
-              </span>
-            </div>
-          )}
-
-          <div
-            ref={scrollContainerRef}
-            onScroll={handleChatScroll}
-            className="relative flex-1 overflow-y-auto amra-scroll bg-[#FAF7F2] dark:bg-[#141615] px-3 sm:px-6 py-4"
-          >
-            {!partner ? (
-              <div className="h-full flex items-center justify-center p-4">
-                <div className="w-full max-w-md rounded-3xl bg-white dark:bg-[#1D201E] border border-[#E5DEC9] dark:border-[#2F3431] p-6 text-center space-y-4">
-                  <div className="mx-auto h-12 w-12 rounded-2xl overflow-hidden">
-                    <img src="/icon.svg" alt="আমরা" className="h-full w-full" />
-                  </div>
-                  <div>
-                    <h2 className="text-lg font-semibold">আপনার প্রাইভেট স্পেস তৈরি হয়েছে</h2>
-                    <p className="mt-1.5 text-sm text-[#5C5B55] dark:text-[#A3A198] leading-relaxed">
-                      এই লিংকটি আপনার কাছের বন্ধু বা সঙ্গীকে পাঠান। তিনি অ্যাকাউন্ট খুললেই এখানে শুধু আপনাদের দুজনের কথোপকথন শুরু হবে এবং নিবন্ধন স্থায়ীভাবে বন্ধ হয়ে যাবে।
-                    </p>
-                  </div>
                   <button
                     type="button"
-                    onClick={handleCopyAppLink}
-                    className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F6E65] hover:bg-[#0B5750] text-white text-sm font-medium transition-colors cursor-pointer"
+                    onClick={() => setStatusSheetMode('status')}
+                    aria-label="অবস্থা ও তথ্য"
+                    title="অবস্থা ও বাকি উত্তর"
+                    className="flex h-11 w-11 items-center justify-center rounded-full text-[#5C5B55] dark:text-[#A3A198] hover:bg-[#F2ECE1] dark:hover:bg-[#262A27] cursor-pointer"
                   >
-                    {copiedInvite ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-                    <span>{copiedInvite ? 'লিংক কপি হয়েছে!' : 'আমন্ত্রণ লিংক কপি করুন'}</span>
+                    <SlidersHorizontal className="h-5 w-5" />
                   </button>
                 </div>
-              </div>
-            ) : !messagesLoaded ? (
-              <div className="h-full flex items-center justify-center">
-                <p className="text-sm text-[#5C5B55] dark:text-[#A3A198]">মেসেজ লোড হচ্ছে...</p>
-              </div>
-            ) : messages.length === 0 ? (
-              <div className="h-full flex items-center justify-center p-4">
-                <div className="max-w-xs text-center space-y-2">
-                  <p className="text-base font-semibold">কথাবার্তা শুরু করুন</p>
-                  <p className="text-sm text-[#5C5B55] dark:text-[#A3A198] leading-relaxed">
-                    এখানে কোনো তাড়াহুড়ো নেই। {partner.displayName}-কে একটি সুন্দর বার্তা বা ভয়েস নোট পাঠাতে পারেন।
-                  </p>
+              </header>
+
+              {showNotifPrompt && (
+                <div className="shrink-0 bg-[#FAF7F2] dark:bg-[#141615] border-b border-[#E5DEC9] dark:border-[#2F3431] px-4 py-2.5 flex items-center justify-between gap-3 text-xs">
+                  <div className="flex items-center gap-2 text-[#5C5B55] dark:text-[#A3A198]">
+                    <Bell className="h-4 w-4 text-[#0F6E65] dark:text-[#2DD4BF] shrink-0" />
+                    <span>অন্য ট্যাবে থাকলে নতুন মেসেজ ও কলের নোটিফিকেশন পেতে চান?</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const ok = await handleRequestBrowserNotifications();
+                        setPreferences((p) => ({ ...p, browserNotificationsEnabled: ok }));
+                        setNotifBannerDismissed(true);
+                      }}
+                      className="rounded-lg bg-[#0F6E65] text-white px-3 py-1.5 font-medium hover:bg-[#0B5750] cursor-pointer"
+                    >
+                      হ্যাঁ, চালু করুন
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setNotifBannerDismissed(true)}
+                      aria-label="বাদ দিন"
+                      className="p-1.5 text-[#5C5B55] hover:text-[#1C1E1C] dark:hover:text-white cursor-pointer"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ) : (
-              <div className="space-y-1">
-                {messages.map((msg, index) => {
-                  const prev = messages[index - 1];
-                  const prevKey = prev ? getDateKey(prev.createdAt) : '';
-                  const currKey = getDateKey(msg.createdAt);
-                  const showDateSep = currKey && currKey !== prevKey;
+              )}
 
-                  return (
-                    <React.Fragment key={msg.id}>
-                      {showDateSep && (
-                        <div className="flex justify-center my-4">
-                          <span className="text-[11px] font-medium text-[#5C5B55] dark:text-[#A3A198] bg-[#F2ECE1]/90 dark:bg-[#262A27]/90 border border-[#E5DEC9] dark:border-[#2F3431] rounded-lg px-3 py-1">
-                            {formatDateSeparatorBn(msg.createdAt, preferences.bengaliNumerals)}
-                          </span>
-                        </div>
-                      )}
+              {activePartner.availability !== 'available' && (
+                <div className="shrink-0 bg-[#FAF7F2] dark:bg-[#141615] border-b border-[#E5DEC9] dark:border-[#2F3431] px-4 py-2 flex items-center gap-2 text-xs text-[#5C5B55] dark:text-[#A3A198]">
+                  <Clock className="h-3.5 w-3.5 text-[#C2410C] dark:text-orange-300 shrink-0" />
+                  <span className="truncate">
+                    <strong className="text-[#1C1E1C] dark:text-[#F3F1EB] font-medium">
+                      {activePartner.displayName}
+                    </strong>{' '}
+                    এখন {partnerMeta.label}
+                    {activePartner.backAtText ? ` · ${activePartner.backAtText}` : ''}
+                  </span>
+                </div>
+              )}
 
-                      <MessageBubble
-                        message={msg}
-                        isMine={msg.senderUid === myUid}
-                        myUid={myUid!}
-                        senderName={
-                          msg.senderUid === myUid
-                            ? me.displayName
-                            : partner.displayName
-                        }
-                        partnerName={partner.displayName}
-                        bengaliNumerals={preferences.bengaliNumerals}
-                        isHighlighted={highlightedMsgId === msg.id}
-                        onReply={(m) => {
-                          setEditingMessage(null);
-                          setReplyingTo(m);
-                        }}
-                        onStartEdit={(m) => {
-                          setReplyingTo(null);
-                          setEditingMessage(m);
-                        }}
-                        onDelete={handleDeleteMessage}
-                        onReplyLater={handleReplyLater}
-                        onResolvePending={handleResolvePending}
-                        onJumpToMessage={handleJumpToMessage}
-                      />
-                    </React.Fragment>
-                  );
-                })}
-                <div ref={bottomAnchorRef} />
-              </div>
-            )}
-
-            {showScrollDown && (
-              <button
-                type="button"
-                onClick={() => scrollToBottom(true)}
-                aria-label="নিচে যান"
-                className="sticky bottom-3 left-full -translate-x-2 flex h-10 w-10 items-center justify-center rounded-full bg-white dark:bg-[#1D201E] border border-[#E5DEC9] dark:border-[#2F3431] text-[#0F6E65] dark:text-[#2DD4BF] shadow-md hover:scale-105 transition-transform cursor-pointer"
+              {/* Chat Thread */}
+              <div
+                ref={scrollContainerRef}
+                onScroll={handleChatScroll}
+                className="relative flex-1 overflow-y-auto amra-scroll bg-[#FAF7F2] dark:bg-[#141615] px-3 sm:px-6 py-4"
               >
-                <ArrowDown className="h-4 w-4" />
-              </button>
-            )}
-          </div>
+                {!messagesLoaded ? (
+                  <div className="h-full flex items-center justify-center">
+                    <p className="text-sm text-[#5C5B55] dark:text-[#A3A198]">মেসেজ লোড হচ্ছে...</p>
+                  </div>
+                ) : activeMessages.length === 0 ? (
+                  <div className="h-full flex items-center justify-center p-4">
+                    <div className="max-w-xs text-center space-y-2">
+                      <p className="text-base font-semibold">কথাবার্তা শুরু করুন</p>
+                      <p className="text-sm text-[#5C5B55] dark:text-[#A3A198] leading-relaxed">
+                        এখানে কোনো তাড়াহুড়ো নেই। {activePartner.displayName}-কে একটি বার্তা, ছবি বা ভয়েস নোট পাঠাতে পারেন।
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    {activeMessages.map((msg, index) => {
+                      const prev = activeMessages[index - 1];
+                      const prevKey = prev ? getDateKey(prev.createdAt) : '';
+                      const currKey = getDateKey(msg.createdAt);
+                      const showDateSep = currKey && currKey !== prevKey;
 
-          {partner && myUid && (
-            <ChatComposer
-              key={editingMessage?.id ?? 'compose'}
-              partnerName={partner.displayName}
+                      return (
+                        <React.Fragment key={msg.id}>
+                          {showDateSep && (
+                            <div className="flex justify-center my-4">
+                              <span className="text-[11px] font-medium text-[#5C5B55] dark:text-[#A3A198] bg-[#F2ECE1]/90 dark:bg-[#262A27]/90 border border-[#E5DEC9] dark:border-[#2F3431] rounded-lg px-3 py-1">
+                                {formatDateSeparatorBn(msg.createdAt, preferences.bengaliNumerals)}
+                              </span>
+                            </div>
+                          )}
+
+                          <MessageBubble
+                            message={msg}
+                            isMine={msg.senderUid === myUid}
+                            myUid={myUid}
+                            senderName={
+                              msg.senderUid === myUid
+                                ? me.displayName
+                                : activePartner.displayName
+                            }
+                            partnerName={activePartner.displayName}
+                            bengaliNumerals={preferences.bengaliNumerals}
+                            isHighlighted={highlightedMsgId === msg.id}
+                            onReply={(m) => {
+                              setEditingMessage(null);
+                              setReplyingTo(m);
+                            }}
+                            onStartEdit={(m) => {
+                              setReplyingTo(null);
+                              setEditingMessage(m);
+                            }}
+                            onDelete={handleDeleteMessage}
+                            onReplyLater={handleReplyLater}
+                            onResolvePending={handleResolvePending}
+                            onJumpToMessage={handleJumpToMessage}
+                          />
+                        </React.Fragment>
+                      );
+                    })}
+                    <div ref={bottomAnchorRef} />
+                  </div>
+                )}
+
+                {showScrollDown && (
+                  <button
+                    type="button"
+                    onClick={() => scrollToBottom(true)}
+                    aria-label="নিচে যান"
+                    className="sticky bottom-3 left-full -translate-x-2 flex h-10 w-10 items-center justify-center rounded-full bg-white dark:bg-[#1D201E] border border-[#E5DEC9] dark:border-[#2F3431] text-[#0F6E65] dark:text-[#2DD4BF] shadow-md hover:scale-105 transition-transform cursor-pointer"
+                  >
+                    <ArrowDown className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+
+              {/* Bottom Composer */}
+              <ChatComposer
+                key={`${activeConvId}_${editingMessage?.id ?? 'compose'}`}
+                partnerName={activePartner.displayName}
+                myUid={myUid}
+                bengaliNumerals={preferences.bengaliNumerals}
+                replyingTo={replyingTo}
+                editingMessage={editingMessage}
+                uploadProgress={uploadProgress}
+                onCancelReply={() => setReplyingTo(null)}
+                onCancelEdit={() => setEditingMessage(null)}
+                onTypingChange={handleTypingChange}
+                onSendText={handleSendText}
+                onSaveEdit={handleSaveEdit}
+                onSendImage={handleSendImage}
+                onSendVoice={handleSendVoice}
+              />
+            </>
+          ) : (
+            <MessengerHomeView
+              me={me}
               myUid={myUid}
+              profiles={profiles}
+              conversations={conversations}
+              messages={messages}
+              pendingRepliesCount={pendingReplies.length}
               bengaliNumerals={preferences.bengaliNumerals}
-              replyingTo={replyingTo}
-              editingMessage={editingMessage}
-              uploadProgress={uploadProgress}
-              onCancelReply={() => setReplyingTo(null)}
-              onCancelEdit={() => setEditingMessage(null)}
-              onTypingChange={handleTypingChange}
-              onSendText={handleSendText}
-              onSaveEdit={handleSaveEdit}
-              onSendImage={handleSendImage}
-              onSendVoice={handleSendVoice}
+              copiedInvite={copiedInvite}
+              onCopyInvite={() => void handleCopyAppLink()}
+              onSelectPartner={(uid) => void handleSelectPartner(uid)}
+              onQuickCall={(type, uid) => {
+                void handleSelectPartner(uid);
+                void webrtc.startCall(type, uid, makeConversationId(myUid, uid));
+              }}
+              onOpenStatusSheet={() => setStatusSheetMode('status')}
+              onOpenPendingSheet={() => setStatusSheetMode('pending')}
+              onOpenSettings={() => setSettingsOpen(true)}
             />
           )}
         </main>
       </div>
 
-      {mobileSheet !== 'none' && (
+      {/* Mobile Bottom Navigation when on Home / Chats Root */}
+      {!activePartner && (
+        <nav
+          aria-label="মেসেঞ্জার নেভিগেশন"
+          className="lg:hidden shrink-0 h-14 bg-white dark:bg-[#1D201E] border-t border-[#E5DEC9] dark:border-[#2F3431] grid grid-cols-2"
+        >
+          <button
+            type="button"
+            onClick={() => setMobileRootTab('home')}
+            className={`flex items-center justify-center gap-2 text-xs font-semibold transition-colors cursor-pointer ${
+              mobileRootTab === 'home'
+                ? 'text-[#0F6E65] dark:text-[#2DD4BF]'
+                : 'text-[#5C5B55] dark:text-[#A3A198]'
+            }`}
+          >
+            <Home className="h-4 w-4" />
+            <span>হোম</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobileRootTab('chats')}
+            className={`flex items-center justify-center gap-2 text-xs font-semibold transition-colors cursor-pointer ${
+              mobileRootTab === 'chats'
+                ? 'text-[#0F6E65] dark:text-[#2DD4BF]'
+                : 'text-[#5C5B55] dark:text-[#A3A198]'
+            }`}
+          >
+            <MessageCircle className="h-4 w-4" />
+            <span>চ্যাট ও সবাই</span>
+          </button>
+        </nav>
+      )}
+
+      {/* Responsive Modal / Bottom Sheet for My Status & Pending Replies */}
+      {statusSheetMode !== 'none' && (
         <div
-          className="fixed inset-0 z-40 lg:hidden bg-black/50 backdrop-blur-sm flex items-end"
-          onClick={() => setMobileSheet('none')}
+          className="fixed inset-0 z-40 bg-black/50 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
+          onClick={() => setStatusSheetMode('none')}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-h-[85dvh] flex flex-col rounded-t-3xl bg-white dark:bg-[#1D201E] border-t border-[#E5DEC9] dark:border-[#2F3431] shadow-2xl overflow-hidden"
+            className="w-full sm:max-w-md max-h-[85dvh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-white dark:bg-[#1D201E] border border-[#E5DEC9] dark:border-[#2F3431] shadow-2xl overflow-hidden"
           >
-            <div className="pt-3 pb-2 px-5 flex items-center justify-between border-b border-[#E5DEC9] dark:border-[#2F3431]">
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-semibold">
-                  {mobileSheet === 'status' ? 'অবস্থা ও সময়' : 'উত্তর বাকি আছে'}
-                </span>
-              </div>
+            <div className="pt-3.5 pb-2.5 px-5 flex items-center justify-between border-b border-[#E5DEC9] dark:border-[#2F3431]">
+              <span className="text-sm font-semibold">
+                {statusSheetMode === 'status' ? 'অবস্থা ও সময়' : 'উত্তর বাকি আছে'}
+              </span>
               <button
                 type="button"
-                onClick={() => setMobileSheet('none')}
+                onClick={() => setStatusSheetMode('none')}
                 aria-label="বন্ধ করুন"
                 className="flex h-10 w-10 items-center justify-center rounded-full text-[#5C5B55] hover:bg-[#F2ECE1] dark:hover:bg-[#262A27] cursor-pointer"
               >
@@ -1300,7 +1428,7 @@ export function AmraApp() {
             <div className="flex-1 overflow-y-auto amra-scroll p-5">
               <StatusPanel
                 me={me}
-                partner={partner}
+                partner={activePartner}
                 pendingReplies={pendingReplies}
                 bengaliNumerals={preferences.bengaliNumerals}
                 onUpdateStatus={handleUpdateStatus}
@@ -1312,10 +1440,11 @@ export function AmraApp() {
         </div>
       )}
 
+      {/* Multi-user WebRTC Call Overlay */}
       <CallOverlay
         phase={webrtc.phase}
         activeCall={webrtc.activeCall}
-        partner={partner}
+        partner={webrtc.callPartner}
         localStream={webrtc.localStream}
         remoteStream={webrtc.remoteStream}
         isMuted={webrtc.isMuted}
@@ -1339,6 +1468,7 @@ export function AmraApp() {
           open={settingsOpen}
           me={me}
           userEmail={authUser.email ?? null}
+          hasActiveConversation={Boolean(activeConvId)}
           preferences={preferences}
           onClose={() => setSettingsOpen(false)}
           onUpdateProfile={handleUpdateProfile}
