@@ -39,6 +39,7 @@ interface MessengerHomeViewProps {
   onCopyInvite: () => void;
   onSelectPartner: (partnerUid: string) => void;
   onQuickCall: (type: 'audio' | 'video', partnerUid: string) => void;
+  onOpenLanding?: () => void;
   onOpenStatusSheet: () => void;
   onOpenPendingSheet: () => void;
   onOpenSettings: () => void;
@@ -67,6 +68,7 @@ export function MessengerHomeView({
   onCopyInvite,
   onSelectPartner,
   onQuickCall,
+  onOpenLanding,
   onOpenStatusSheet,
   onOpenPendingSheet,
   onOpenSettings,
@@ -189,6 +191,17 @@ export function MessengerHomeView({
       <header className="shrink-0 bg-white dark:bg-[#1D201E] border-b border-[#E5DEC9] dark:border-[#2F3431] px-4 sm:px-6 py-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
+            {onOpenLanding && (
+              <button
+                type="button"
+                onClick={onOpenLanding}
+                aria-label="ল্যান্ডিং পেজে যান"
+                title="আমরা ল্যান্ডিং পেজ"
+                className="flex h-11 w-11 items-center justify-center rounded-xl border border-[#E5DEC9] dark:border-[#2F3431] overflow-hidden shrink-0 hover:opacity-85 transition-opacity cursor-pointer"
+              >
+                <img src="/icon.svg" alt="আমরা" className="h-full w-full object-cover" />
+              </button>
+            )}
             <Avatar name={me.displayName} photoURL={me.photoURL} size="md" />
             <div className="min-w-0">
               <div className="flex items-center gap-2">
@@ -285,22 +298,26 @@ export function MessengerHomeView({
       {/* Search + Segmented Filter Bar */}
       <div className="shrink-0 px-4 sm:px-6 pt-4 pb-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="relative flex-1 max-w-md">
-          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#8E8C84]" />
+          <label htmlFor="home-chat-search" className="sr-only">
+            মানুষ বা কথোপকথন খুঁজুন
+          </label>
+          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#6E6C64]" aria-hidden="true" />
           <input
+            id="home-chat-search"
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="মানুষ বা কথোপকথন খুঁজুন..."
-            className="w-full min-h-[42px] rounded-xl border border-[#E5DEC9] dark:border-[#2F3431] bg-white dark:bg-[#1D201E] pl-10 pr-9 py-2 text-sm text-[#1C1E1C] dark:text-[#F3F1EB] placeholder:text-[#8E8C84] focus:outline-none focus:ring-2 focus:ring-[#0F6E65]/40"
+            className="w-full min-h-[44px] rounded-xl border border-[#E5DEC9] dark:border-[#2F3431] bg-white dark:bg-[#1D201E] pl-10 pr-10 py-2 text-sm text-[#1C1E1C] dark:text-[#F3F1EB] placeholder:text-[#6E6C64] dark:placeholder:text-[#A3A198]"
           />
           {searchQuery && (
             <button
               type="button"
               onClick={() => setSearchQuery('')}
               aria-label="খোঁজা মুছুন"
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#8E8C84] hover:text-[#1C1E1C] dark:hover:text-white cursor-pointer"
+              className="absolute right-2 top-1/2 -translate-y-1/2 h-9 w-9 flex items-center justify-center text-[#6E6C64] hover:text-[#1C1E1C] dark:hover:text-white cursor-pointer"
             >
-              <X className="h-4 w-4" />
+              <X className="h-4 w-4" aria-hidden="true" />
             </button>
           )}
         </div>
@@ -309,7 +326,7 @@ export function MessengerHomeView({
           <button
             type="button"
             onClick={() => setFilter('all')}
-            className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`min-h-[44px] px-3.5 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               filter === 'all'
                 ? 'bg-white dark:bg-[#1D201E] text-[#1C1E1C] dark:text-[#F3F1EB] shadow-sm'
                 : 'text-[#5C5B55] dark:text-[#A3A198]'
@@ -320,7 +337,7 @@ export function MessengerHomeView({
           <button
             type="button"
             onClick={() => setFilter('unread')}
-            className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`min-h-[44px] px-3.5 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               filter === 'unread'
                 ? 'bg-white dark:bg-[#1D201E] text-[#1C1E1C] dark:text-[#F3F1EB] shadow-sm'
                 : 'text-[#5C5B55] dark:text-[#A3A198]'
@@ -331,7 +348,7 @@ export function MessengerHomeView({
           <button
             type="button"
             onClick={() => setFilter('discover')}
-            className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`min-h-[44px] px-3.5 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               filter === 'discover'
                 ? 'bg-white dark:bg-[#1D201E] text-[#1C1E1C] dark:text-[#F3F1EB] shadow-sm'
                 : 'text-[#5C5B55] dark:text-[#A3A198]'
@@ -347,7 +364,7 @@ export function MessengerHomeView({
         {visibleCards.length === 0 ? (
           <div className="mt-4 rounded-3xl bg-white dark:bg-[#1D201E] border border-[#E5DEC9] dark:border-[#2F3431] p-7 max-w-xl mx-auto text-center space-y-4">
             <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#0F6E65]/10 text-[#0F6E65] dark:bg-[#2DD4BF]/12 dark:text-[#2DD4BF]">
-              <UserPlus className="h-6 w-6" />
+              <UserPlus className="h-6 w-6" aria-hidden="true" />
             </div>
             <div className="space-y-1.5">
               <h3 className="text-base font-bold">
@@ -358,7 +375,7 @@ export function MessengerHomeView({
                   : 'অন্যান্য ব্যবহারকারীদের আমন্ত্রণ জানান'}
               </h3>
               <p className="text-xs sm:text-sm text-[#5C5B55] dark:text-[#A3A198] leading-relaxed">
-                বন্ধুদের বা পরিবারের সদস্যদের নিচের লিংকটি পাঠান অথবা আরেকটি ব্রাউজার ট্যাব থেকে নতুন অ্যাকাউন্ট খুলুন—তাহলেই হোমে সব চ্যাট একসাথে দেখা যাবে।
+                বন্ধুদের বা পরিবারের সদস্যদের নিচের লিংকটি পাঠান অথবা আরেকটি ব্রাউজার ট্যাব থেকে নতুন অ্যাকাউন্ট খুলুন, তাহলেই হোমে সব চ্যাট একসাথে দেখা যাবে।
               </p>
             </div>
             <button
@@ -434,30 +451,30 @@ export function MessengerHomeView({
                     <button
                       type="button"
                       onClick={() => onSelectPartner(item.uid)}
-                      className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-[#0F6E65]/10 dark:bg-[#2DD4BF]/12 hover:bg-[#0F6E65] hover:text-white dark:hover:bg-[#178277] text-[#0F6E65] dark:text-[#2DD4BF] px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl bg-[#0F6E65]/10 dark:bg-[#2DD4BF]/12 hover:bg-[#0F6E65] hover:text-white dark:hover:bg-[#178277] text-[#0F6E65] dark:text-[#2DD4BF] px-4 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
-                      <MessageCircle className="h-3.5 w-3.5" />
+                      <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>মেসেজ</span>
                     </button>
 
-                    <div className="flex items-center gap-1 shrink-0">
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
                         onClick={() => onQuickCall('audio', item.uid)}
                         aria-label={`${item.profile.displayName}-কে অডিও কল`}
                         title="অডিও কল"
-                        className="flex h-9 w-9 items-center justify-center rounded-full text-[#0F6E65] dark:text-[#2DD4BF] hover:bg-[#0F6E65]/10 cursor-pointer"
+                        className="flex h-11 w-11 items-center justify-center rounded-full text-[#0F6E65] dark:text-[#2DD4BF] hover:bg-[#0F6E65]/10 cursor-pointer"
                       >
-                        <Phone className="h-4 w-4" />
+                        <Phone className="h-4 w-4" aria-hidden="true" />
                       </button>
                       <button
                         type="button"
                         onClick={() => onQuickCall('video', item.uid)}
                         aria-label={`${item.profile.displayName}-কে ভিডিও কল`}
                         title="ভিডিও কল"
-                        className="flex h-9 w-9 items-center justify-center rounded-full text-[#0F6E65] dark:text-[#2DD4BF] hover:bg-[#0F6E65]/10 cursor-pointer"
+                        className="flex h-11 w-11 items-center justify-center rounded-full text-[#0F6E65] dark:text-[#2DD4BF] hover:bg-[#0F6E65]/10 cursor-pointer"
                       >
-                        <Video className="h-4 w-4" />
+                        <Video className="h-4 w-4" aria-hidden="true" />
                       </button>
                     </div>
                   </div>
@@ -479,9 +496,9 @@ export function MessengerHomeView({
                 <button
                   type="button"
                   onClick={onCopyInvite}
-                  className="min-h-[38px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#E5DEC9] dark:border-[#2F3431] bg-white dark:bg-[#1D201E] hover:bg-[#F2ECE1] dark:hover:bg-[#262A27] text-xs font-medium px-3.5 py-2 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#E5DEC9] dark:border-[#2F3431] bg-white dark:bg-[#1D201E] hover:bg-[#F2ECE1] dark:hover:bg-[#262A27] text-xs font-medium px-3.5 py-2 whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  {copiedInvite ? <Check className="h-3.5 w-3.5 text-[#0F6E65]" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copiedInvite ? <Check className="h-3.5 w-3.5 text-[#0F6E65]" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
                   <span>{copiedInvite ? 'লিংক কপি হয়েছে!' : 'আমন্ত্রণ লিংক কপি করুন'}</span>
                 </button>
               </div>

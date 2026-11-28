@@ -78,6 +78,10 @@ export function AmraApp() {
     const param = new URLSearchParams(window.location.search).get('auth');
     return param === 'register' ? 'register' : 'login';
   });
+  const [showLandingWhenSignedIn, setShowLandingWhenSignedIn] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).get('view') === 'landing';
+  });
 
   const [profileChecked, setProfileChecked] = useState(false);
   const [profiles, setProfiles] = useState<Record<string, UserProfile>>({});
@@ -531,9 +535,19 @@ export function AmraApp() {
     if (unreadCount > 0) {
       document.title = `(${toBengaliDigits(unreadCount, preferences.bengaliNumerals)}) আমরা`;
     } else {
-      document.title = 'আমরা — সবার জন্য নির্ভার মেসেঞ্জার';
+      document.title = 'আমরা: বাংলা মেসেঞ্জার ও অডিও-ভিডিও কল';
     }
   }, [unreadCount, preferences.bengaliNumerals]);
+
+  // Allow closing status/pending sheet via Escape key
+  useEffect(() => {
+    if (statusSheetMode === 'none') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setStatusSheetMode('none');
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [statusSheetMode]);
 
   const activeMessages = useMemo(() => {
     if (!activeConvId) return [];
@@ -1049,6 +1063,19 @@ export function AmraApp() {
     );
   }
 
+  if (showLandingWhenSignedIn && webrtc.phase === 'idle') {
+    return (
+      <>
+        <OfflineIndicator />
+        <LandingPage
+          isSignedIn
+          onEnterApp={() => setShowLandingWhenSignedIn(false)}
+          onEnterAuth={() => setShowLandingWhenSignedIn(false)}
+        />
+      </>
+    );
+  }
+
   const partnerMeta = getAvailabilityMeta(activePartner?.availability);
   const isPartnerTypingHere = Boolean(
     activePartner &&
@@ -1094,6 +1121,11 @@ export function AmraApp() {
               handleTypingChange(false);
               setActivePartnerUid(null);
               setMobileRootTab('home');
+            }}
+            onOpenLanding={() => {
+              handleTypingChange(false);
+              setShowLandingWhenSignedIn(true);
+              window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
             onQuickCall={(type, uid) => {
               void handleSelectPartner(uid);
@@ -1360,6 +1392,11 @@ export function AmraApp() {
               onQuickCall={(type, uid) => {
                 void handleSelectPartner(uid);
                 void webrtc.startCall(type, uid, makeConversationId(myUid, uid));
+              }}
+              onOpenLanding={() => {
+                handleTypingChange(false);
+                setShowLandingWhenSignedIn(true);
+                window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
               onOpenStatusSheet={() => setStatusSheetMode('status')}
               onOpenPendingSheet={() => setStatusSheetMode('pending')}

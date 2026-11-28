@@ -175,12 +175,31 @@ export function AuthScreen({
         )}
 
         <div className="text-center mb-6">
-          <div className="mx-auto mb-3 h-14 w-14 rounded-2xl overflow-hidden shadow-sm border border-[#E5DEC9] dark:border-[#2F3431]">
-            <img src="/icon.svg" alt="আমরা লোগো" className="h-full w-full object-cover" />
-          </div>
-          <h1 className="text-3xl font-bold tracking-tight text-[#1C1E1C] dark:text-[#F3F1EB]">
-            আমরা
-          </h1>
+          {onBackToLanding ? (
+            <button
+              type="button"
+              onClick={onBackToLanding}
+              aria-label="ল্যান্ডিং পেজে ফিরে যান"
+              title="ল্যান্ডিং পেজে যান"
+              className="group inline-flex flex-col items-center cursor-pointer"
+            >
+              <div className="mx-auto mb-3 h-14 w-14 rounded-2xl overflow-hidden shadow-sm border border-[#E5DEC9] dark:border-[#2F3431] group-hover:scale-105 transition-transform">
+                <img src="/icon.svg" alt="আমরা লোগো" className="h-full w-full object-cover" />
+              </div>
+              <h1 className="text-3xl font-bold tracking-tight text-[#1C1E1C] dark:text-[#F3F1EB] group-hover:text-[#0F6E65] dark:group-hover:text-[#2DD4BF] transition-colors">
+                আমরা
+              </h1>
+            </button>
+          ) : (
+            <>
+              <div className="mx-auto mb-3 h-14 w-14 rounded-2xl overflow-hidden shadow-sm border border-[#E5DEC9] dark:border-[#2F3431]">
+                <img src="/icon.svg" alt="আমরা লোগো" className="h-full w-full object-cover" />
+              </div>
+              <h1 className="text-3xl font-bold tracking-tight text-[#1C1E1C] dark:text-[#F3F1EB]">
+                আমরা
+              </h1>
+            </>
+          )}
           <p className="mt-1.5 text-sm text-[#5C5B55] dark:text-[#A3A198] max-w-xs mx-auto">
             বন্ধু ও প্রিয়জনদের সাথে নির্ভার মেসেজ, ভয়েস ও ভিডিও কলের জায়গা
           </p>

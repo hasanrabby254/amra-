@@ -224,7 +224,7 @@ export function StatusPanel({
         {pendingReplies.length === 0 ? (
           <div className="rounded-2xl bg-[#FAF7F2] dark:bg-[#141615] border border-[#E5DEC9] dark:border-[#2F3431] p-4 text-center">
             <p className="text-xs text-[#5C5B55] dark:text-[#A3A198] leading-relaxed">
-              কোনো উত্তর বাকি নেই — সময়মতো, কোনো চাপ ছাড়াই কথা বলুন।
+              কোনো উত্তর বাকি নেই, সময়মতো কোনো চাপ ছাড়াই কথা বলুন।
             </p>
           </div>
         ) : (

@@ -38,6 +38,7 @@ interface ConversationSidebarProps {
   bengaliNumerals: boolean;
   onSelectPartner: (partnerUid: string) => void;
   onGoHome?: () => void;
+  onOpenLanding?: () => void;
   onQuickCall: (type: 'audio' | 'video', partnerUid: string) => void;
   onOpenStatusSheet: () => void;
   onOpenPendingSheet: () => void;
@@ -55,6 +56,7 @@ export function ConversationSidebar({
   bengaliNumerals,
   onSelectPartner,
   onGoHome,
+  onOpenLanding,
   onQuickCall,
   onOpenStatusSheet,
   onOpenPendingSheet,
@@ -120,11 +122,24 @@ export function ConversationSidebar({
       {/* Top Bar */}
       <div className="shrink-0 px-4 sm:px-5 py-3.5 border-b border-[#E5DEC9] dark:border-[#2F3431] flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
-          <img src="/icon.svg" alt="আমরা" className="h-8 w-8 rounded-xl shrink-0" />
+          <button
+            type="button"
+            onClick={onOpenLanding}
+            aria-label="ল্যান্ডিং পেজে যান"
+            title="ল্যান্ডিং পেজে যান"
+            className="shrink-0 rounded-xl hover:opacity-85 transition-opacity cursor-pointer"
+          >
+            <img src="/icon.svg" alt="আমরা" className="h-8 w-8 rounded-xl" />
+          </button>
           <div className="min-w-0">
-            <h1 className="text-lg font-bold tracking-tight text-[#1C1E1C] dark:text-[#F3F1EB] leading-tight">
+            <button
+              type="button"
+              onClick={onOpenLanding}
+              title="ল্যান্ডিং পেজে যান"
+              className="block text-left text-lg font-bold tracking-tight text-[#1C1E1C] dark:text-[#F3F1EB] hover:text-[#0F6E65] dark:hover:text-[#2DD4BF] leading-tight cursor-pointer"
+            >
               আমরা
-            </h1>
+            </button>
             <button
               type="button"
               onClick={onOpenStatusSheet}
@@ -192,13 +207,17 @@ export function ConversationSidebar({
       {/* Search & Tabs */}
       <div className="shrink-0 px-4 pt-3 pb-2 space-y-2.5 border-b border-[#E5DEC9]/60 dark:border-[#2F3431]/60">
         <div className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[#8E8C84]" />
+          <label htmlFor="sidebar-search" className="sr-only">
+            মানুষ বা চ্যাট খুঁজুন
+          </label>
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[#6E6C64]" aria-hidden="true" />
           <input
+            id="sidebar-search"
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="মানুষ বা চ্যাট খুঁজুন..."
-            className="w-full min-h-[40px] rounded-xl border border-[#E5DEC9] dark:border-[#2F3431] bg-[#FAF7F2] dark:bg-[#141615] pl-9 pr-8 py-2 text-xs text-[#1C1E1C] dark:text-[#F3F1EB] placeholder:text-[#8E8C84] focus:outline-none focus:ring-2 focus:ring-[#0F6E65]/40"
+            className="w-full min-h-[44px] rounded-xl border border-[#E5DEC9] dark:border-[#2F3431] bg-[#FAF7F2] dark:bg-[#141615] pl-9 pr-10 py-2 text-xs text-[#1C1E1C] dark:text-[#F3F1EB] placeholder:text-[#6E6C64] dark:placeholder:text-[#A3A198]"
           />
           {searchQuery && (
             <button
@@ -216,13 +235,13 @@ export function ConversationSidebar({
           <button
             type="button"
             onClick={() => setTab('chats')}
-            className={`min-h-[38px] rounded-lg text-xs font-medium transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${
+            className={`min-h-[44px] rounded-lg text-xs font-medium transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${
               tab === 'chats'
                 ? 'bg-white dark:bg-[#1D201E] text-[#1C1E1C] dark:text-[#F3F1EB] shadow-sm'
                 : 'text-[#5C5B55] dark:text-[#A3A198]'
             }`}
           >
-            <MessageCircle className="h-3.5 w-3.5" />
+            <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
             <span>চ্যাট</span>
             {totalUnreadChats > 0 && (
               <span className="min-w-[18px] h-[18px] rounded-full bg-[#0F6E65] text-white text-[10px] flex items-center justify-center px-1 tabular-nums">
@@ -234,13 +253,13 @@ export function ConversationSidebar({
           <button
             type="button"
             onClick={() => setTab('people')}
-            className={`min-h-[38px] rounded-lg text-xs font-medium transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${
+            className={`min-h-[44px] rounded-lg text-xs font-medium transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${
               tab === 'people'
                 ? 'bg-white dark:bg-[#1D201E] text-[#1C1E1C] dark:text-[#F3F1EB] shadow-sm'
                 : 'text-[#5C5B55] dark:text-[#A3A198]'
             }`}
           >
-            <Users className="h-3.5 w-3.5" />
+            <Users className="h-3.5 w-3.5" aria-hidden="true" />
             <span>সবাই ({toBengaliDigits(otherPeople.length, bengaliNumerals)})</span>
           </button>
         </div>
@@ -255,7 +274,7 @@ export function ConversationSidebar({
                 {normalizedQuery ? 'কোনো চ্যাট পাওয়া যায়নি' : 'এখনো আর কেউ যুক্ত হননি'}
               </p>
               <p className="text-xs text-[#5C5B55] dark:text-[#A3A198] leading-relaxed">
-                আপনার বন্ধু বা পরিচিতদের অ্যাপের লিংক পাঠান—তারা অ্যাকাউন্ট খুললেই এখানে চ্যাটের জন্য চলে আসবেন।
+                আপনার বন্ধু বা পরিচিতদের অ্যাপের লিংক পাঠান, তারা অ্যাকাউন্ট খুললেই এখানে চ্যাটের জন্য চলে আসবেন।
               </p>
               {!normalizedQuery && (
                 <button
@@ -397,7 +416,7 @@ export function ConversationSidebar({
               {normalizedQuery ? 'কাউকে পাওয়া যায়নি' : 'এখনো আর কেউ যুক্ত হননি'}
             </p>
             <p className="text-xs text-[#5C5B55] dark:text-[#A3A198] leading-relaxed">
-              আপনার বন্ধু বা পরিচিতদের অ্যাপের লিংক পাঠান—তারা অ্যাকাউন্ট খুললেই এখানে সাথে সাথে চলে আসবেন।
+              আপনার বন্ধু বা পরিচিতদের অ্যাপের লিংক পাঠান, তারা অ্যাকাউন্ট খুললেই এখানে সাথে সাথে চলে আসবেন।
             </p>
           </div>
         ) : (
@@ -407,7 +426,7 @@ export function ConversationSidebar({
             return (
               <div
                 key={person.uid}
-                className={`flex items-center gap-2.5 rounded-2xl p-2.5 transition-colors ${
+                className={`flex items-center gap-2 rounded-2xl p-2.5 transition-colors ${
                   isSelected
                     ? 'bg-[#0F6E65]/10 dark:bg-[#2DD4BF]/12'
                     : 'hover:bg-[#FAF7F2] dark:hover:bg-[#262A27]'
@@ -436,24 +455,24 @@ export function ConversationSidebar({
                   </div>
                 </button>
 
-                <div className="flex items-center gap-0.5 shrink-0">
+                <div className="flex items-center gap-1 shrink-0">
                   <button
                     type="button"
                     onClick={() => onQuickCall('audio', person.uid)}
                     aria-label={`${person.displayName}-কে অডিও কল`}
                     title="অডিও কল"
-                    className="flex h-9 w-9 items-center justify-center rounded-full text-[#0F6E65] dark:text-[#2DD4BF] hover:bg-[#0F6E65]/12 cursor-pointer"
+                    className="flex h-11 w-11 items-center justify-center rounded-full text-[#0F6E65] dark:text-[#2DD4BF] hover:bg-[#0F6E65]/12 cursor-pointer"
                   >
-                    <Phone className="h-4 w-4" />
+                    <Phone className="h-4 w-4" aria-hidden="true" />
                   </button>
                   <button
                     type="button"
                     onClick={() => onQuickCall('video', person.uid)}
                     aria-label={`${person.displayName}-কে ভিডিও কল`}
                     title="ভিডিও কল"
-                    className="flex h-9 w-9 items-center justify-center rounded-full text-[#0F6E65] dark:text-[#2DD4BF] hover:bg-[#0F6E65]/12 cursor-pointer"
+                    className="flex h-11 w-11 items-center justify-center rounded-full text-[#0F6E65] dark:text-[#2DD4BF] hover:bg-[#0F6E65]/12 cursor-pointer"
                   >
-                    <Video className="h-4 w-4" />
+                    <Video className="h-4 w-4" aria-hidden="true" />
                   </button>
                 </div>
               </div>
